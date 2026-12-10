@@ -1,5 +1,11 @@
 package com.music.bitchord.ui.screens
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.lazy.LazyListScope
 import com.music.bitchord.sharedui.resources.*
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
@@ -61,6 +67,7 @@ import com.music.bitchord.ui.components.PullToRefresh
 import com.music.bitchord.ui.components.SHELF_CARD_WIDTH
 import com.music.bitchord.ui.components.libraryGrid
 import com.music.bitchord.ui.components.librarySkeleton
+import com.music.bitchord.data.jellyfin.JellyfinBackend
 
 /**
  * The signed-in library: the saved collections, as shelves of cards.
@@ -141,6 +148,17 @@ fun LibraryScreen(
                         modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
                     )
                 }
+            }
+            if (JellyfinBackend.active) {
+                jellyfinLibrary(
+                    state = state,
+                    pinnedPlaylists = pinnedPlaylists,
+                    onItemClick = onShelfItemClick,
+                    onItemLongPress = onShelfItemLongPress,
+                    onShowAll = onShowAll,
+                    onRetry = onRetry,
+                )
+                return@LazyColumn
             }
             item(key = "replay") { replay() }
             if (links.isNotEmpty()) {
@@ -504,3 +522,82 @@ private fun HomeShelf.sortedForLibrary(sort: LibrarySort): HomeShelf = when (sor
 
 /** The library feed whose cards are the account's own — see [PlaylistShelf]. */
 private const val PLAYLISTS = YtMusicRepository.PLAYLISTS_SHELF
+
+
+/**
+ * JellyChord's Library: one row of pinned playlists with Liked always first, then a plain list of
+ * Playlists, Albums, Tracks and Downloads. Liked is a playlist like any other, it just lives on top.
+ */
+private fun LazyListScope.jellyfinLibrary(
+    state: UiState<LibraryPage>,
+    pinnedPlaylists: List<String>,
+    onItemClick: (ShelfItem) -> Unit,
+    onItemLongPress: (ShelfItem) -> Unit,
+    onShowAll: (HomeShelf) -> Unit,
+    onRetry: () -> Unit,
+) {
+    val data = (state as? UiState.Success)?.data
+    val playlists = data?.shelves?.firstOrNull { it.title == PLAYLISTS }?.items.orEmpty()
+    val albums = data?.shelves?.firstOrNull { it.title == "Albums" }?.items.orEmpty()
+    val pinned = pinnedPlaylists.mapNotNull { id -> playlists.firstOrNull { it.browseId == id } }
+    val likedItem = ShelfItem("Liked", "", null, videoId = null, browseId = JellyfinBackend.LIKED)
+
+    item(key = "jf:pinned") {
+        val pinnedShelf = HomeShelf("Pinned", pinned)
+        LibraryGridShelf(
+            shelf = pinnedShelf,
+            onItemClick = onItemClick,
+            onItemLongPress = onItemLongPress,
+            onShowAll = { onShowAll(pinnedShelf) },
+            leadingCard = { LikedTile(count = data?.likedSongs?.size, onClick = { onItemClick(likedItem) }) },
+            pinnedPlaylists = pinnedPlaylists,
+        )
+    }
+    item(key = "jf:rows") {
+        val rows = listOf(
+            LibraryLink(ShelfItem("Playlists", "${playlists.size}", null, videoId = null, browseId = "jf:playlists"), BitChordIcons.Queue),
+            LibraryLink(ShelfItem("Albums", "${albums.size}", null, videoId = null, browseId = "jf:albums"), BitChordIcons.Library),
+            LibraryLink(ShelfItem("Tracks", "", null, videoId = null, browseId = JellyfinBackend.TRACKS), BitChordIcons.MusicNote),
+            LibraryLink(ShelfItem("Downloads", "", null, videoId = null, browseId = "local:downloads"), BitChordIcons.Download),
+        )
+        LibraryLinkList(
+            links = rows,
+            onClick = { item ->
+                when (item.browseId) {
+                    "jf:playlists" -> onShowAll(HomeShelf("Playlists", playlists))
+                    "jf:albums" -> onShowAll(HomeShelf("Albums", albums))
+                    else -> onItemClick(item)
+                }
+            },
+        )
+    }
+    if (state is UiState.Error) {
+        item(key = "jf:error") {
+            MessageState(state.message, actionLabel = stringResource(Res.string.retry), onAction = onRetry)
+        }
+    }
+}
+
+/** The Liked playlist's own tile: a gradient and a heart, in the place a cover would be. */
+@Composable
+private fun LikedTile(count: Int?, onClick: () -> Unit) {
+    Column(Modifier.width(SHELF_CARD_WIDTH).clickable(onClick = onClick)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    Brush.linearGradient(listOf(Color(0xFF7C4DFF), Color(0xFFE040FB), Color(0xFFFF6E40))),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(BitChordIcons.HeartFilled, contentDescription = null, tint = Color.White, modifier = Modifier.size(56.dp))
+        }
+        Spacer(Modifier.height(10.dp))
+        Text("Liked", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onBackground)
+        if (count != null) {
+            Text("$count songs", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}

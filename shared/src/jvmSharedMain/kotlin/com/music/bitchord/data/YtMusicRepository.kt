@@ -312,6 +312,7 @@ object YtMusicRepository {
 
     /** The server-defined mood and genre categories used by Explore. */
     suspend fun moodAndGenres(): Result<List<MoodGenreSection>> = call("moods-and-genres") {
+        if (JellyfinBackend.active) return@call JellyfinBackend.exploreGenres()
         InnertubeParser.parseMoodAndGenres(Innertube.browse("FEmusic_moods_and_genres"))
     }
 
@@ -324,6 +325,7 @@ object YtMusicRepository {
         val key = "$browseId:${params.orEmpty()}"
         moodGenreShelfCache[key]?.let { return Result.success(it) }
         return call("mood-genre:$browseId") {
+            if (browseId.startsWith(JellyfinBackend.GENRE)) return@call JellyfinBackend.genreShelves(browseId)
             InnertubeParser.parseHome(Innertube.browse(browseId, params))
         }.also { result -> result.getOrNull()?.let { moodGenreShelfCache.putIfAbsent(key, it) } }
     }

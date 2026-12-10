@@ -56,6 +56,9 @@ object JellyfinBackend {
     private const val ALBUM = "MPREb_"
     private const val ARTIST = "UC"
     private const val PLAYLIST = "VL"
+    /** The two library pages that are not an item on the server. They look like playlist ids so the app opens them as playlists. */
+    const val LIKED = "VLjf-liked"
+    const val TRACKS = "VLjf-tracks"
     private const val FIELDS = "PrimaryImageAspectRatio,ProductionYear,DateCreated"
     private val ITEM_ID = Regex("[0-9a-fA-F]{32}")
 
@@ -170,6 +173,12 @@ object JellyfinBackend {
 
     /** Tracks of an album, playlist, or an artist's songs — whichever the prefixed id names. */
     suspend fun collection(browseId: String): Pair<BrowseItem?, List<Song>> {
+        if (browseId == LIKED) {
+            return null to items("IncludeItemTypes=Audio&Filters=IsFavorite&SortBy=DateCreated&SortOrder=Descending&Limit=5000").map(::song)
+        }
+        if (browseId == TRACKS) {
+            return null to items("IncludeItemTypes=Audio&SortBy=SortName&Limit=10000").map(::song)
+        }
         val id = rawId(browseId)
         val head = get("/Users/${uid()}/Items/$id").let(::browse)
         return when {
@@ -200,17 +209,80 @@ object JellyfinBackend {
         )
     }
 
-    /** For you, New, History, Most played — in that order. */
+    /**
+     * New from <artist>, Recently added, Jump back in, For you, then History and Most played.
+     * Shelves with nothing in them are left out, so a fresh server shows only what it has.
+     */
     suspend fun home(): HomeFeed {
         val shelves = buildList {
+            // The artist of the album that arrived last, with everything of theirs on the server.
+            val newest = items("IncludeItemTypes=MusicAlbum&SortBy=DateCreated&SortOrder=Descending&Limit=1").firstOrNull()
+            val lead = (newest?.arr("AlbumArtists")?.firstOrNull() ?: newest?.arr("ArtistItems")?.firstOrNull())?.jsonObject
+            val leadId = lead.str("Id")
+            val leadName = lead.str("Name")
+            if (leadId != null && leadName != null) {
+                shelf(
+                    "New from $leadName",
+                    "ArtistIds=$leadId&IncludeItemTypes=MusicAlbum&SortBy=PremiereDate,ProductionYear,DateCreated&SortOrder=Descending&Limit=20",
+                )?.let { add(it) }
+            }
+            shelf("Recently added", "IncludeItemTypes=MusicAlbum&SortBy=DateCreated&SortOrder=Descending&Limit=20")?.let { add(it) }
+
+            // Albums of what is played most, most-played first.
+            val most = items("IncludeItemTypes=Audio&Filters=IsPlayed&SortBy=PlayCount&SortOrder=Descending&Limit=60")
+            val jumpBack = most
+                .filter { it.str("AlbumId") != null }
+                .groupBy { it.str("AlbumId")!! }
+                .entries.sortedByDescending { it.value.size }
+                .take(12)
+                .map { (albumId, tracks) ->
+                    val t = tracks.first()
+                    ShelfItem(
+                        title = t.str("Album") ?: "?",
+                        subtitle = t.str("AlbumArtist") ?: "",
+                        thumbnailUrl = imageUrl(albumId, t.str("AlbumPrimaryImageTag")),
+                        videoId = null,
+                        browseId = ALBUM + albumId,
+                    )
+                }
+            if (jumpBack.isNotEmpty()) add(HomeShelf("Jump back in", jumpBack))
+
             shelf("For you", "IncludeItemTypes=MusicAlbum&SortBy=Random&Limit=20")?.let { add(it) }
-            shelf("New", "IncludeItemTypes=MusicAlbum&SortBy=DateCreated&SortOrder=Descending&Limit=20")?.let { add(it) }
             val played = items("IncludeItemTypes=Audio&Filters=IsPlayed&SortBy=DatePlayed&SortOrder=Descending&Limit=20")
             if (played.isNotEmpty()) add(HomeShelf("History", played.map(::songCard)))
-            val most = items("IncludeItemTypes=Audio&Filters=IsPlayed&SortBy=PlayCount&SortOrder=Descending&Limit=20")
-            if (most.isNotEmpty()) add(HomeShelf("Most played", most.map(::songCard)))
+            if (most.isNotEmpty()) add(HomeShelf("Most played", most.take(20).map(::songCard)))
         }
         return HomeFeed(shelves, continuation = null)
+    }
+
+    // ---- explore ---------------------------------------------------------------------------
+
+    /** Marks a genre's browse id, so Explore can tell a Jellyfin genre from a YouTube mood. */
+    const val GENRE = "JFGENRE:"
+
+    /** Every genre on the server as one Explore grid, in name order. */
+    suspend fun exploreGenres(): List<com.music.bitchord.data.model.MoodGenreSection> {
+        val genres = get("/MusicGenres?userId=${uid()}&SortBy=SortName&SortOrder=Ascending&Limit=120")
+            .arr("Items").mapNotNull { it.jsonObject.str("Name") }
+        if (genres.isEmpty()) return emptyList()
+        return listOf(
+            com.music.bitchord.data.model.MoodGenreSection(
+                "Genres",
+                genres.map { com.music.bitchord.data.model.MoodGenre(it, GENRE + it, null) },
+            ),
+        )
+    }
+
+    /** What one genre holds: its artists, its albums and a handful of its songs. */
+    suspend fun genreShelves(browseId: String): List<HomeShelf> {
+        val g = enc(browseId.removePrefix(GENRE))
+        return buildList {
+            val artists = artistItems("Genres=$g&SortBy=Random&Limit=20")
+            if (artists.isNotEmpty()) add(HomeShelf("Artists", artists.map { card(browse(it)) }))
+            shelf("Albums", "IncludeItemTypes=MusicAlbum&Genres=$g&SortBy=Random&Limit=30")?.let { add(it) }
+            val songs = items("IncludeItemTypes=Audio&Genres=$g&SortBy=Random&Limit=20")
+            if (songs.isNotEmpty()) add(HomeShelf("Songs", songs.map(::songCard)))
+        }
     }
 
     suspend fun recentlyPlayed(): List<Song> =

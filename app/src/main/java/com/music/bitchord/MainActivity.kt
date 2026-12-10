@@ -944,7 +944,11 @@ private fun BitChordApp(
         metered = AppSettings.meteredConnection.collectAsStateWithLifecycle().value,
         override = AppSettings.streamCeilingOverride.collectAsStateWithLifecycle().value,
     )
-    val signedIn by viewModel.signedIn.collectAsStateWithLifecycle()
+    val youTubeSignedIn by viewModel.signedIn.collectAsStateWithLifecycle()
+    // JellyChord: with a Jellyfin session the catalogue is the user's own, so no page asks
+    // for a Google or YouTube Music sign-in.
+    val jellyfinSignedIn by com.music.bitchord.data.jellyfin.JellyfinBackend.session.collectAsStateWithLifecycle()
+    val signedIn = youTubeSignedIn || jellyfinSignedIn != null
     val incomingJamInvite by JamInviteLink.pending.collectAsStateWithLifecycle()
     var activeJamInviteCode by rememberSaveable { mutableStateOf<String?>(null) }
     var activeJamInviteServer by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1407,6 +1411,11 @@ private fun BitChordApp(
             BottomTab(searchLabel, BitChordIcons.TabSearch),
         )
     }
+
+    // JellyChord: Radio is not in the bar. The tab itself keeps its index, so everything
+    // that refers to a tab by number stays valid; only the bar is told about four of them.
+    val barTabIndices = remember { listOf(TAB_HOME, TAB_EXPLORE, TAB_LIBRARY, TAB_SEARCH) }
+    val barTabs = remember(tabs) { barTabIndices.map { tabs[it] } }
 
     val scope = rememberCoroutineScope()
 
@@ -3601,8 +3610,8 @@ private fun BitChordApp(
                                 topPicksLoading = topPicksLoading,
                                 listenerName = account?.name,
                                 // Neither shelf is drawn without its callback.
-                                onTopPickClick = openTopPick.takeUnless { hideTopPicks },
-                                onMoodClick = playMood.takeUnless { hideHomeMoods },
+                                onTopPickClick = openTopPick.takeUnless { hideTopPicks || jellyfinSignedIn != null },
+                                onMoodClick = playMood.takeUnless { hideHomeMoods || jellyfinSignedIn != null },
                                 onMoodsShowAll = { navigator.push(AppRoute.Moods) },
                                 // Nothing on Home is seen while the greeting covers it.
                                 artworkMotion = artworkMotion,
@@ -4403,9 +4412,9 @@ private fun BitChordApp(
                     // controls dock into the tab bar rather than riding above it,
                     // and the pair folds together on scroll. See [GlassNavBar].
                     GlassNavBar(
-                        tabs = tabs,
-                        selectedIndex = selectedTab,
-                        onTabSelected = onTabSelected,
+                        tabs = barTabs,
+                        selectedIndex = barTabIndices.indexOf(selectedTab).coerceAtLeast(0),
+                        onTabSelected = { onTabSelected(barTabIndices[it]) },
                         scrollConnection = navBarScroll,
                         song = player.song,
                         isPlaying = player.isPlaying,
@@ -4471,10 +4480,10 @@ private fun BitChordApp(
                         Spacer(Modifier.height(8.dp))
                     }
                     FloatingBottomBar(
-                        tabs = tabs,
-                        selectedIndex = selectedTab,
+                        tabs = barTabs,
+                        selectedIndex = barTabIndices.indexOf(selectedTab).coerceAtLeast(0),
                         hazeState = hazeState,
-                        onTabSelected = onTabSelected,
+                        onTabSelected = { onTabSelected(barTabIndices[it]) },
                         onActiveTabTap = onActiveTabTap,
                     )
                 }
