@@ -938,7 +938,12 @@ private fun ReleaseHeader(
     /** The Cached songs folder's: saves every track on it to Downloads. Null hides it. */
     onDownloadAll: (() -> Unit)? = null,
 ) {
-    val (credit, meta) = page.headerLines(songs.size, songs.playtime())
+    // JellyChord: downloaded pages show how much room the tracks take next to the playtime.
+    val sizeText = if (page.browseId == "local:downloads" || com.music.bitchord.download.Downloads.recordIdOf(page.browseId) != null) {
+        savedSizeText(songs)
+    } else null
+    val (credit, meta0) = page.headerLines(songs.size, songs.playtime())
+    val meta = listOfNotNull(meta0.ifBlank { null }, sizeText).joinToString(" · ")
     // Every row on a release carries the same credit — see [pageCredit] — so
     // the first one speaks for the whole page, the same source the rows'
     // own long-press "Open artist" already reads from.
@@ -1524,23 +1529,40 @@ private fun PageBackground(
     // freeze the bottom of the video into the wrong picture.
     val softenFoot = canvas == null && !reduceDynamicBlur &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val art = heroUrl ?: page.thumbnailUrl.artworkAt(HEADER_ART_PX)
+    // JellyChord: the photo shows at once from whatever the page already has (its own cover,
+    // else the first track's); the hero photo fades in over it when it arrives, and the video
+    // only after that. Nothing waits on the network and no grey block is drawn.
+    val baseArt = page.thumbnailUrl.artworkAt(HEADER_ART_PX)
+        ?: (page.songs as? UiState.Success)?.data?.firstOrNull()?.thumbnailUrl?.artworkAt(HEADER_ART_PX)
+    val art = heroUrl ?: baseArt
+    val heroContext = LocalPlatformContext.current
+    val heroRequest = remember(heroUrl) {
+        heroUrl?.let { ImageRequest.Builder(heroContext).data(it).crossfade(300).build() }
+    }
 
     Box(modifier.clipToBounds()) {
         Box(
             Modifier
                 .fillMaxWidth()
                 .height(artHeight)
-                .offset { IntOffset(0, listState.headerTop(artHeight.toPx()).roundToInt()) },
+                .offset { IntOffset(0, listState.headerTop(artHeight.toPx()).roundToInt()) }
+                .background(Brush.verticalGradient(listOf(palette.accent.copy(alpha = 0.45f), palette.wash))),
         ) {
+            // Base photo, always present; the hero photo is laid over it once loaded.
             AsyncImage(
-                model = art,
+                model = baseArt,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(palette.elevated),
+                modifier = Modifier.matchParentSize(),
             )
+            if (heroRequest != null) {
+                AsyncImage(
+                    model = heroRequest,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.matchParentSize(),
+                )
+            }
 
             // Above the still art but below the scrim, so the scrim that
             // settles the header into the page still sits over it. Always
@@ -2552,4 +2574,25 @@ private fun List<Song>.playtime(): String? {
         minutes < 60 -> stringResource(R.string.minutes_short, minutes.toInt())
         else -> stringResource(R.string.hours_minutes_short, (minutes / 60).toInt(), (minutes % 60).toInt())
     }
+}
+
+/** JellyChord: "412 MB" / "1.25 GB" — the real size of these songs' saved files, or null while unknown. */
+@Composable
+private fun savedSizeText(songs: List<Song>): String? {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val saved by com.music.bitchord.download.Downloads.saved.collectAsStateWithLifecycle()
+    val bytes by androidx.compose.runtime.produceState(0L, songs, saved) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            songs.sumOf { song ->
+                val uri = saved[song.videoId] ?: return@sumOf 0L
+                runCatching {
+                    context.contentResolver.openAssetFileDescriptor(android.net.Uri.parse(uri), "r")
+                        ?.use { it.length.coerceAtLeast(0L) } ?: 0L
+                }.getOrDefault(0L)
+            }
+        }
+    }
+    if (bytes <= 0L) return null
+    val gb = bytes / 1_073_741_824.0
+    return if (gb >= 1.0) "%.2f GB".format(Locale.US, gb) else "%.0f MB".format(Locale.US, bytes / 1_048_576.0)
 }

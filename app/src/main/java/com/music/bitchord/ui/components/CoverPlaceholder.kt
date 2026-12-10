@@ -34,14 +34,21 @@ fun CoverPlaceholder(
 ) {
     Box(
         modifier = modifier.background(
-            Brush.linearGradient(listOf(lerp(base, tint, 0.16f), base)),
+            // JellyChord: a richer three-stop gradient, tinted with the theme's accent colours.
+            Brush.linearGradient(
+                listOf(
+                    lerp(base, MaterialTheme.colorScheme.primary, 0.55f),
+                    lerp(base, MaterialTheme.colorScheme.tertiary, 0.38f),
+                    lerp(base, MaterialTheme.colorScheme.secondary, 0.12f),
+                ),
+            ),
         ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = tint.copy(alpha = 0.6f),
+            tint = Color.White.copy(alpha = 0.85f),
             modifier = Modifier.fillMaxSize(iconFraction),
         )
     }

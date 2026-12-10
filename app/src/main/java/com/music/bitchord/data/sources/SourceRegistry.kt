@@ -329,7 +329,12 @@ object SourceRegistry {
 
     /** The common eligibility gate used by playback and download source walks. */
     internal fun enabledConfigs(configs: List<SourceConfig>): List<SourceConfig> =
-        configs.filter { it.enabled && it.isComplete }
+        configs.filter {
+            it.enabled && it.isComplete &&
+                // JellyChord: with Jellyfin as the catalogue and the YouTube Music switch off,
+                // YouTube takes no part in playback, downloads or substitutes.
+                !(it.kind == SourceKind.YOUTUBE && com.music.bitchord.data.jellyfin.JellyfinBackend.active)
+        }
 
     /**
      * [active], minus the sources the ceiling on the connection in hand does

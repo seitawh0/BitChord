@@ -208,8 +208,8 @@ fun SourcesScreen(
         if (jellyfinSession != null) {
             SettingsGroup(
                 header = "Catalogue",
-                footer = "With YouTube Music off, Home, Explore, Search and Library come only from Jellyfin. " +
-                    "Jellyfin songs play and download either way.",
+                footer = "Switch YouTube Music off in the list below and the app uses only Jellyfin: " +
+                    "feeds, search, playback and downloads.",
             ) {
                 SettingsRow(
                     icon = SfIcons.Dns,
@@ -220,18 +220,6 @@ fun SourcesScreen(
                             text = stringResource(R.string.always_on),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    },
-                )
-                RowDivider()
-                SettingsRow(
-                    icon = SfIcons.Cloud,
-                    title = "YouTube Music",
-                    subtitle = if (youtubeOn) "On: YouTube feeds are used" else "Off",
-                    trailing = {
-                        IosSwitch(
-                            checked = youtubeOn,
-                            onCheckedChange = { com.music.bitchord.data.jellyfin.JellyfinBackend.setYoutubeEnabled(it) },
                         )
                     },
                 )
@@ -267,7 +255,10 @@ fun SourcesScreen(
                 .sortedBy { it.kind.rank }
 
             val row: @Composable (Int, SourceConfig, (@Composable () -> Unit)?) -> Unit =
-                { position, config, handle ->
+                { position, rowConfig, handle ->
+                    // JellyChord: with Jellyfin signed in, YouTube Music's own switch is real.
+                    val ytSwitch = rowConfig.kind == SourceKind.YOUTUBE && jellyfinSession != null
+                    val config = if (ytSwitch) rowConfig.copy(enabled = youtubeOn) else rowConfig
                     SourceRow(
                         position = position,
                         config = config,
@@ -288,7 +279,9 @@ fun SourcesScreen(
                         onChooseQuality = { onChooseSourceQuality(config) },
                         // YouTube gets no switch at all — see
                         // [SourceRegistry.setEnabled] for why one would be a lie.
-                        onToggle = if (config.kind == SourceKind.YOUTUBE) {
+                        onToggle = if (ytSwitch) {
+                            ({ on -> com.music.bitchord.data.jellyfin.JellyfinBackend.setYoutubeEnabled(on) })
+                        } else if (config.kind == SourceKind.YOUTUBE) {
                             null
                         } else {
                             ({ enabled ->
