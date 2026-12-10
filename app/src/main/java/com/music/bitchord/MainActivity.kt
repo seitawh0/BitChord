@@ -1432,7 +1432,7 @@ private fun BitChordApp(
 
     // JellyChord: Radio is not in the bar. The tab itself keeps its index, so everything
     // that refers to a tab by number stays valid; only the bar is told about four of them.
-    val barTabIndices = remember { listOf(TAB_HOME, TAB_EXPLORE, TAB_SEARCH, TAB_LIBRARY) }
+    val barTabIndices = remember { listOf(TAB_HOME, TAB_EXPLORE, TAB_LIBRARY, TAB_SEARCH) }
     val barTabs = remember(tabs) { barTabIndices.map { tabs[it] } }
 
     val scope = rememberCoroutineScope()

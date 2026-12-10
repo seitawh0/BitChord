@@ -207,6 +207,25 @@ fun DownloadManagerPage(
     // Newest ask last, the order the queue will actually reach them in.
     val items = remember(session.items) { session.items.sortedBy { it.sequence } }
 
+    // JellyChord: how much room the saved songs take on the device.
+    val savedMap by Downloads.saved.collectAsStateWithLifecycle()
+    val savedBytes = remember { androidx.compose.runtime.mutableStateOf(0L) }
+    androidx.compose.runtime.LaunchedEffect(savedMap, session.busy) {
+        savedBytes.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            savedMap.values.sumOf { uri ->
+                runCatching {
+                    context.contentResolver.openAssetFileDescriptor(android.net.Uri.parse(uri), "r")
+                        ?.use { it.length.coerceAtLeast(0L) } ?: 0L
+                }.getOrDefault(0L)
+            }
+        }
+    }
+    val savedLabel = savedBytes.value.let { bytes ->
+        val gb = bytes / 1_073_741_824.0
+        val size = if (gb >= 1.0) "%.2f GB".format(gb) else "%.0f MB".format(bytes / 1_048_576.0)
+        "Saved on this device: $size · ${savedMap.size} songs"
+    }
+
     DisposableEffect(Unit) {
         onDispose { DownloadSession.markSeen() }
     }
@@ -217,6 +236,11 @@ fun DownloadManagerPage(
     ) {
         item(key = "header") {
             Column(Modifier.fillMaxWidth()) {
+                Text(
+                    text = savedLabel,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp),
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

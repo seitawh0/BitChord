@@ -1883,7 +1883,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         .onFailure { failure ->
                             if (isCurrentHomeLoad(identity, generation) && _home.value !is UiState.Success) {
-                                _home.value = UiState.Error(failure.friendly())
+                                // JellyChord: no connection to Jellyfin shows the saved songs instead of an error.
+                                val offline = offlineSongs()
+                                _home.value = if (offline.isNotEmpty()) {
+                                    UiState.Success(
+                                        listOf(
+                                            com.music.bitchord.data.model.HomeShelf(
+                                                title = "Downloaded",
+                                                items = offline.take(60).map { song ->
+                                                    ShelfItem(
+                                                        title = song.title,
+                                                        subtitle = song.artist,
+                                                        thumbnailUrl = song.thumbnailUrl,
+                                                        videoId = song.videoId,
+                                                        browseId = null,
+                                                    )
+                                                },
+                                                subtitle = "Offline: your saved songs",
+                                                layout = com.music.bitchord.data.model.ShelfLayout.LIST,
+                                            ),
+                                        ),
+                                    )
+                                } else {
+                                    UiState.Error(failure.friendly())
+                                }
                             }
                         }
                 } finally {
@@ -2100,6 +2123,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { fetchLibrary(identity) }
     }
 
+    /** JellyChord: the songs saved on the device, shown when Jellyfin cannot be reached. */
+    private suspend fun offlineSongs(): List<Song> =
+        if (com.music.bitchord.data.jellyfin.JellyfinBackend.isSignedIn) {
+            runCatching { Downloads.getDownloadedSongs(getApplication()) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+
     private suspend fun fetchLibrary(identity: String?) {
         val next = YtMusicRepository.library().fold(
             onSuccess = { page ->
@@ -2111,7 +2142,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (page.isEmpty) UiState.Error(text(R.string.library_empty))
                 else UiState.Success(page.copy(likedContinuation = null))
             },
-            onFailure = { UiState.Error(it.friendly()) },
+            onFailure = {
+                // JellyChord: offline, the library is the saved songs.
+                val offline = offlineSongs()
+                if (offline.isNotEmpty()) UiState.Success(LibraryPage(emptyList(), offline, emptyList()))
+                else UiState.Error(it.friendly())
+            },
         )
         if (identity == listenerKey()) _library.value = next
     }
