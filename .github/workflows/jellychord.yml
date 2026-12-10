@@ -1,0 +1,26 @@
+name: JellyChord APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: gradle
+      - name: Build debug APK
+        run: |
+          touch local.properties
+          chmod +x gradlew
+          ./gradlew :app:assembleProdDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JellyChord-debug-apk
+          path: app/build/outputs/apk/prod/debug/*.apk

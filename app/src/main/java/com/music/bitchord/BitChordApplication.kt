@@ -121,6 +121,29 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         // nothing that runs after startup can see any of them half open.
         val backgroundInit = thread(name = "startup-init") {
             SourceRegistry.init(this)
+            run {
+                val jfPrefs = com.music.bitchord.auth.EncryptedPrefs.open(this, "jellychord_session", "jellychord_session_plain")
+                com.music.bitchord.data.jellyfin.JellyfinBackend.init(
+                    store = object : com.music.bitchord.data.jellyfin.JellyfinBackend.JellyfinStore {
+                        override fun load(): com.music.bitchord.data.jellyfin.JellyfinBackend.Session? {
+                            val server = jfPrefs.getString("server", null) ?: return null
+                            val token = jfPrefs.getString("token", null) ?: return null
+                            val userId = jfPrefs.getString("userId", null) ?: return null
+                            return com.music.bitchord.data.jellyfin.JellyfinBackend.Session(server, userId, jfPrefs.getString("userName", "") ?: "", token)
+                        }
+                        override fun save(session: com.music.bitchord.data.jellyfin.JellyfinBackend.Session?) {
+                            jfPrefs.edit().apply {
+                                if (session == null) clear() else {
+                                    putString("server", session.server); putString("userId", session.userId)
+                                    putString("userName", session.userName); putString("token", session.token)
+                                }
+                            }.apply()
+                        }
+                    },
+                    deviceName = android.os.Build.MODEL ?: "Android",
+                    deviceId = "jellychord-" + android.provider.Settings.Secure.getString(contentResolver, android.provider.Settings.Secure.ANDROID_ID),
+                )
+            }
             AndroidStreamHooks.initInnerTubeX(this)
             // Its own directory: canvas clips are looping video, not audio, and
             // belong in a cache AudioCache's own limit and eviction policy were

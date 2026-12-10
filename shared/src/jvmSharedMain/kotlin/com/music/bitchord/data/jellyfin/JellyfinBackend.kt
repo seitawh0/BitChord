@@ -1,0 +1,407 @@
+package com.music.bitchord.data.jellyfin
+
+import com.music.bitchord.data.innertube.InnertubeParser
+import com.music.bitchord.data.model.ArtistPage
+import com.music.bitchord.data.model.ArtistRef
+import com.music.bitchord.data.model.BrowseItem
+import com.music.bitchord.data.model.BrowseType
+import com.music.bitchord.data.model.HomeFeed
+import com.music.bitchord.data.model.HomeShelf
+import com.music.bitchord.data.model.LibraryPage
+import com.music.bitchord.data.model.SearchFilter
+import com.music.bitchord.data.model.SearchResult
+import com.music.bitchord.data.model.ShelfItem
+import com.music.bitchord.data.model.Song
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+/**
+ * JellyChord: Jellyfin as BitChord's music catalogue, shared by Android and desktop.
+ *
+ * Ids that leave this file look like the ones the rest of the app already understands:
+ *  - a track's `Song.videoId` is the raw Jellyfin item id (32 hex digits);
+ *  - albums are `MPREb_<id>`, artists `UC<id>`, playlists `VL<id>`.
+ *
+ * Only the access token is stored, never the password. Storage is injected through
+ * [JellyfinStore] because Android and desktop keep secrets in different places.
+ */
+object JellyfinBackend {
+
+    data class Session(val server: String, val userId: String, val userName: String, val token: String)
+
+    /** Where the session lives between launches. */
+    interface JellyfinStore {
+        fun load(): Session?
+        fun save(session: Session?)
+    }
+
+    private const val ALBUM = "MPREb_"
+    private const val ARTIST = "UC"
+    private const val PLAYLIST = "VL"
+    private const val FIELDS = "PrimaryImageAspectRatio,ProductionYear,DateCreated"
+    private val ITEM_ID = Regex("[0-9a-fA-F]{32}")
+
+    private val json = Json { ignoreUnknownKeys = true }
+    private val JSON_TYPE = "application/json".toMediaType()
+    private val http: OkHttpClient = OkHttpClient.Builder()
+        .followRedirects(true)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    @Volatile private var store: JellyfinStore? = null
+    @Volatile var deviceName: String = "Android"
+    @Volatile var deviceId: String = "jellychord-device"
+
+    private val _session = MutableStateFlow<Session?>(null)
+    val session: StateFlow<Session?> = _session
+    val isSignedIn: Boolean get() = _session.value != null
+
+    /** True when Jellyfin is the catalogue in use. Repositories check this before touching YouTube. */
+    val active: Boolean get() = isSignedIn
+
+    /** Whether [id] is one of ours rather than a YouTube video id. */
+    fun owns(id: String): Boolean = ITEM_ID.matches(id)
+
+    fun init(store: JellyfinStore, deviceName: String, deviceId: String) {
+        this.store = store
+        this.deviceName = deviceName
+        this.deviceId = deviceId
+        _session.value = runCatching { store.load() }.getOrNull()
+    }
+
+    // ---- sign-in ---------------------------------------------------------------------------
+
+    /** `192.168.1.5:8096` and `https://jf.example.com/` both become a base URL without a trailing slash. */
+    fun normalizeServer(input: String): String =
+        input.trim().trimEnd('/').let { if ("://" in it) it else "http://$it" }
+
+    suspend fun login(serverInput: String, user: String, password: String): Result<Session> = runCatching {
+        val server = normalizeServer(serverInput)
+        require(server.length > "http://".length) { "Enter the server address" }
+        val body = buildString {
+            append("{\"Username\":").append(quote(user.trim()))
+            append(",\"Pw\":").append(quote(password)).append('}')
+        }
+        val reply = withContext(Dispatchers.IO) {
+            val request = Request.Builder().url("$server/Users/AuthenticateByName")
+                .header("Authorization", authHeader(null))
+                .post(body.toRequestBody(JSON_TYPE)).build()
+            http.newCall(request).execute().use { res ->
+                when (res.code) {
+                    200 -> json.parseToJsonElement(res.body.string()).jsonObject
+                    401 -> error("Wrong username or password")
+                    else -> error("Jellyfin: HTTP ${res.code}")
+                }
+            }
+        }
+        val token = reply.str("AccessToken") ?: error("The server returned no token")
+        val userObj = reply["User"]?.jsonObject
+        val session = Session(
+            server = server,
+            userId = userObj?.str("Id") ?: error("The server returned no user"),
+            userName = userObj.str("Name") ?: user.trim(),
+            token = token,
+        )
+        store?.save(session)
+        _session.value = session
+        session
+    }
+
+    fun logout() {
+        store?.save(null)
+        _session.value = null
+    }
+
+    // ---- URLs ------------------------------------------------------------------------------
+
+    /** The original file, untranscoded: it starts at once and seeks freely. */
+    fun streamUrl(itemId: String): String? = _session.value?.let {
+        "${it.server}/Audio/$itemId/stream?static=true&api_key=${it.token}"
+    }
+
+    /** The original file as a download. */
+    fun downloadUrl(itemId: String): String? = _session.value?.let {
+        "${it.server}/Items/$itemId/Download?api_key=${it.token}"
+    }
+
+    private fun imageUrl(itemId: String?, tag: String?): String? {
+        val s = _session.value ?: return null
+        if (itemId == null || tag == null) return null
+        return "${s.server}/Items/$itemId/Images/Primary?maxHeight=600&quality=90&tag=$tag"
+    }
+
+    // ---- reads -----------------------------------------------------------------------------
+
+    suspend fun search(query: String, filter: SearchFilter): List<SearchResult> {
+        val q = enc(query)
+        return when (filter) {
+            SearchFilter.ALBUMS -> items("IncludeItemTypes=MusicAlbum&SearchTerm=$q&Limit=40").map { SearchResult.Browse(browse(it)) }
+            SearchFilter.ARTISTS -> artistItems("SearchTerm=$q&Limit=40").map { SearchResult.Browse(browse(it)) }
+            SearchFilter.PLAYLISTS -> items("IncludeItemTypes=Playlist&MediaTypes=Audio&SearchTerm=$q&Limit=40").map { SearchResult.Browse(browse(it)) }
+            SearchFilter.VIDEOS, SearchFilter.LIBRARY -> emptyList()
+            SearchFilter.SONGS -> items("IncludeItemTypes=Audio&SearchTerm=$q&Limit=50").map { SearchResult.Track(song(it)) }
+            SearchFilter.ALL -> {
+                val songs = items("IncludeItemTypes=Audio&SearchTerm=$q&Limit=25").map { SearchResult.Track(song(it)) }
+                val albums = items("IncludeItemTypes=MusicAlbum&SearchTerm=$q&Limit=8").map { SearchResult.Browse(browse(it)) }
+                val artists = artistItems("SearchTerm=$q&Limit=8").map { SearchResult.Browse(browse(it)) }
+                artists + albums + songs
+            }
+        }
+    }
+
+    /** Tracks of an album, playlist, or an artist's songs — whichever the prefixed id names. */
+    suspend fun collection(browseId: String): Pair<BrowseItem?, List<Song>> {
+        val id = rawId(browseId)
+        val head = get("/Users/${uid()}/Items/$id").let(::browse)
+        return when {
+            browseId.startsWith(ALBUM) -> head to items("ParentId=$id&IncludeItemTypes=Audio&SortBy=ParentIndexNumber,IndexNumber,SortName&Limit=500").map(::song)
+            browseId.startsWith(PLAYLIST) -> head to items("ParentId=$id&IncludeItemTypes=Audio&Limit=500").map(::song)
+            else -> head to items("ArtistIds=$id&IncludeItemTypes=Audio&SortBy=Album,SortName&Limit=200").map(::song)
+        }
+    }
+
+    /** What an album, playlist or artist page calls itself. */
+    fun header(item: BrowseItem?): InnertubeParser.BrowseHeader? =
+        item?.let { InnertubeParser.BrowseHeader(it.title, it.subtitle, it.thumbnailUrl) }
+
+    suspend fun artistAlbums(browseId: String): List<BrowseItem> =
+        items("ArtistIds=${rawId(browseId)}&IncludeItemTypes=MusicAlbum&SortBy=ProductionYear,SortName&SortOrder=Descending&Limit=100").map(::browse)
+
+    suspend fun artistPage(browseId: String): ArtistPage {
+        val (head, songs) = collection(browseId)
+        val albums = artistAlbums(browseId)
+        return ArtistPage(
+            songs = songs.take(20),
+            moreSongsBrowseId = null,
+            sections = if (albums.isEmpty()) emptyList() else listOf(
+                HomeShelf("Albums", albums.map { ShelfItem(it.title, it.subtitle, it.thumbnailUrl, videoId = null, browseId = it.browseId) }),
+            ),
+            thumbnailUrl = head?.thumbnailUrl,
+            name = head?.title,
+        )
+    }
+
+    /** For you, New, History, Most played — in that order. */
+    suspend fun home(): HomeFeed {
+        val shelves = buildList {
+            shelf("For you", "IncludeItemTypes=MusicAlbum&SortBy=Random&Limit=20")?.let { add(it) }
+            shelf("New", "IncludeItemTypes=MusicAlbum&SortBy=DateCreated&SortOrder=Descending&Limit=20")?.let { add(it) }
+            val played = items("IncludeItemTypes=Audio&Filters=IsPlayed&SortBy=DatePlayed&SortOrder=Descending&Limit=20")
+            if (played.isNotEmpty()) add(HomeShelf("History", played.map(::songCard)))
+            val most = items("IncludeItemTypes=Audio&Filters=IsPlayed&SortBy=PlayCount&SortOrder=Descending&Limit=20")
+            if (most.isNotEmpty()) add(HomeShelf("Most played", most.map(::songCard)))
+        }
+        return HomeFeed(shelves, continuation = null)
+    }
+
+    suspend fun recentlyPlayed(): List<Song> =
+        items("IncludeItemTypes=Audio&Filters=IsPlayed&SortBy=DatePlayed&SortOrder=Descending&Limit=50").map(::song)
+
+    suspend fun library(): LibraryPage {
+        val liked = items("IncludeItemTypes=Audio&Filters=IsFavorite&SortBy=SortName&Limit=5000").map(::song)
+        val tracks = items("IncludeItemTypes=Audio&SortBy=SortName&Limit=10000").map(::song)
+        val shelves = buildList {
+            add(HomeShelf("Albums", items("IncludeItemTypes=MusicAlbum&SortBy=SortName&Limit=5000").map { card(browse(it)) }))
+            shelf("Playlists", "IncludeItemTypes=Playlist&MediaTypes=Audio&SortBy=SortName&Limit=200")?.let { add(it) }
+        }
+        return LibraryPage(liked, tracks, shelves)
+    }
+
+    suspend fun radio(itemId: String): List<Song> =
+        get("/Items/$itemId/InstantMix?userId=${uid()}&Limit=50&Fields=$FIELDS")
+            .arr("Items").map { song(it.jsonObject) }
+
+    suspend fun songById(itemId: String): Song = song(get("/Users/${uid()}/Items/$itemId"))
+
+    suspend fun findArtistId(name: String): String? = runCatching {
+        artistItems("SearchTerm=${enc(name)}&Limit=5").firstOrNull()?.let { browse(it).browseId }
+    }.getOrNull()
+
+    suspend fun setFavorite(itemId: String, favorite: Boolean) {
+        val s = _session.value ?: error("Not signed in")
+        withContext(Dispatchers.IO) {
+            val url = "${s.server}/Users/${s.userId}/FavoriteItems/$itemId"
+            val builder = Request.Builder().url(url).header("Authorization", authHeader(s.token))
+            val request = if (favorite) builder.post(ByteArray(0).toRequestBody()) else builder.delete()
+            http.newCall(request.build()).execute().use { res ->
+                check(res.code in 200..204) { "Jellyfin: HTTP ${res.code}" }
+            }
+        }
+    }
+
+    /** Marks a track as played, which is what makes it appear under History and Most played. */
+    fun reportPlayed(itemId: String) {
+        val s = _session.value ?: return
+        if (!owns(itemId)) return
+        Thread {
+            runCatching {
+                val request = Request.Builder().url("${s.server}/Users/${s.userId}/PlayedItems/$itemId")
+                    .header("Authorization", authHeader(s.token))
+                    .post(ByteArray(0).toRequestBody()).build()
+                http.newCall(request).execute().close()
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
+    // ---- server info (settings page) ---------------------------------------------------------
+
+    data class ServerOverview(
+        val name: String,
+        val version: String,
+        val pingMs: Long,
+        val songs: Int?,
+        val albums: Int?,
+        val artists: Int?,
+    )
+
+    suspend fun serverOverview(): ServerOverview {
+        val s = _session.value ?: error("Not signed in to Jellyfin")
+        val started = System.nanoTime()
+        val info = withContext(Dispatchers.IO) {
+            val request = Request.Builder().url("${s.server}/System/Info/Public").build()
+            http.newCall(request).execute().use { res ->
+                check(res.code == 200) { "Jellyfin: HTTP ${res.code}" }
+                json.parseToJsonElement(res.body.string()).jsonObject
+            }
+        }
+        val ping = (System.nanoTime() - started) / 1_000_000
+        val counts = runCatching { get("/Items/Counts?UserId=${uid()}") }.getOrNull()
+        return ServerOverview(
+            name = info.str("ServerName") ?: "Jellyfin",
+            version = info.str("Version") ?: "?",
+            pingMs = ping,
+            songs = counts?.str("SongCount")?.toIntOrNull(),
+            albums = counts?.str("AlbumCount")?.toIntOrNull(),
+            artists = counts?.str("ArtistCount")?.toIntOrNull(),
+        )
+    }
+
+    /** Asks the server to look for new files. Jellyfin only lets administrators do this. */
+    suspend fun scanServerLibrary() {
+        val s = _session.value ?: error("Not signed in to Jellyfin")
+        withContext(Dispatchers.IO) {
+            val request = Request.Builder().url("${s.server}/Library/Refresh")
+                .header("Authorization", authHeader(s.token))
+                .post(ByteArray(0).toRequestBody()).build()
+            http.newCall(request).execute().use { res ->
+                when (res.code) {
+                    in 200..204 -> Unit
+                    401, 403 -> error("Only a Jellyfin administrator can scan the server library")
+                    else -> error("Jellyfin: HTTP ${res.code}")
+                }
+            }
+        }
+    }
+
+    // ---- plumbing --------------------------------------------------------------------------
+
+    private suspend fun shelf(title: String, query: String): HomeShelf? =
+        items(query).takeIf { it.isNotEmpty() }?.let { list -> HomeShelf(title, list.map { card(browse(it)) }) }
+
+    private suspend fun items(query: String): List<JsonObject> =
+        get("/Users/${uid()}/Items?Recursive=true&Fields=$FIELDS&$query").arr("Items").map { it.jsonObject }
+
+    private suspend fun artistItems(query: String): List<JsonObject> =
+        get("/Artists/AlbumArtists?userId=${uid()}&Fields=$FIELDS&$query").arr("Items").map { it.jsonObject }
+
+    private suspend fun get(path: String): JsonObject = withContext(Dispatchers.IO) {
+        val s = _session.value ?: error("Not signed in to Jellyfin")
+        val request = Request.Builder().url((s.server + path).toHttpUrl())
+            .header("Authorization", authHeader(s.token)).build()
+        http.newCall(request).execute().use { res ->
+            if (res.code == 401) { logout(); error("Session expired, sign in again") }
+            check(res.code == 200) { "Jellyfin: HTTP ${res.code}" }
+            json.parseToJsonElement(res.body.string()).jsonObject
+        }
+    }
+
+    private fun uid() = _session.value?.userId ?: error("Not signed in to Jellyfin")
+
+    private fun authHeader(token: String?) =
+        "MediaBrowser Client=\"JellyChord\", Device=\"$deviceName\", DeviceId=\"$deviceId\", Version=\"0.1\"" +
+            if (token == null) "" else ", Token=\"$token\""
+
+    private fun enc(v: String) = URLEncoder.encode(v, "UTF-8")
+
+    private fun quote(v: String): String = buildString {
+        append('"')
+        for (c in v) when {
+            c == '"' || c == '\\' -> append('\\').append(c)
+            c < ' ' -> append("\\u%04x".format(c.code))
+            else -> append(c)
+        }
+        append('"')
+    }
+
+    private fun rawId(browseId: String) =
+        browseId.removePrefix(ALBUM).removePrefix(PLAYLIST).removePrefix(ARTIST)
+
+    private fun JsonObject?.str(key: String): String? =
+        this?.get(key)?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull
+
+    private fun JsonObject.arr(key: String): JsonArray = this[key]?.jsonArray ?: JsonArray(emptyList())
+
+    private fun primaryTag(o: JsonObject): String? = o["ImageTags"]?.jsonObject?.str("Primary")
+
+    private fun song(o: JsonObject): Song {
+        val id = o.str("Id").orEmpty()
+        val artists = o.arr("ArtistItems").map { it.jsonObject }
+            .mapNotNull { a -> a.str("Name")?.let { ArtistRef(it, a.str("Id")?.let { aid -> ARTIST + aid }) } }
+        val albumId = o.str("AlbumId")
+        val thumb = imageUrl(id, primaryTag(o)) ?: imageUrl(albumId, o.str("AlbumPrimaryImageTag"))
+        val seconds = o.str("RunTimeTicks")?.toLongOrNull()?.div(10_000_000)
+        return Song(
+            videoId = id,
+            title = o.str("Name") ?: "?",
+            artist = artists.joinToString(", ") { it.name }.ifEmpty { o.str("AlbumArtist") ?: "?" },
+            thumbnailUrl = thumb,
+            durationText = seconds?.let { "%d:%02d".format(it / 60, it % 60) },
+            artistId = artists.firstOrNull()?.browseId,
+            artists = artists,
+            albumId = albumId?.let { ALBUM + it },
+            albumName = o.str("Album"),
+        )
+    }
+
+    private fun songCard(o: JsonObject): ShelfItem {
+        val s = song(o)
+        return ShelfItem(s.title, s.artist, s.thumbnailUrl, videoId = s.videoId, browseId = null)
+    }
+
+    private fun browse(o: JsonObject): BrowseItem {
+        val id = o.str("Id").orEmpty()
+        val (prefix, kind) = when (o.str("Type")) {
+            "MusicAlbum" -> ALBUM to BrowseType.ALBUM
+            "Playlist" -> PLAYLIST to BrowseType.PLAYLIST
+            else -> ARTIST to BrowseType.ARTIST
+        }
+        val subtitle = when (kind) {
+            BrowseType.ALBUM -> listOfNotNull(o.str("AlbumArtist"), o.str("ProductionYear")).joinToString(" • ")
+            BrowseType.PLAYLIST -> "Playlist"
+            else -> "Artist"
+        }
+        return BrowseItem(prefix + id, o.str("Name") ?: "?", subtitle, imageUrl(id, primaryTag(o)), kind)
+    }
+
+    private fun card(b: BrowseItem) =
+        ShelfItem(b.title, b.subtitle, b.thumbnailUrl, videoId = null, browseId = b.browseId)
+}

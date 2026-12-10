@@ -110,7 +110,16 @@ object PlaybackTracker {
      * queue moves on. A no-op while the same track is already being tracked, so
      * a pause/resume does not register a second play.
      */
+    private var lastJellyfinReported: String? = null
+
     fun onPlaying(videoId: String) {
+        if (com.music.bitchord.data.jellyfin.JellyfinBackend.owns(videoId)) {
+            if (lastJellyfinReported != videoId) {
+                lastJellyfinReported = videoId
+                com.music.bitchord.data.jellyfin.JellyfinBackend.reportPlayed(videoId)
+            }
+            return
+        }
         if (!VIDEO_ID.matches(videoId)) return
         if (Innertube.cookie == null) return
         // A downloaded track plays perfectly well with the radio off — the

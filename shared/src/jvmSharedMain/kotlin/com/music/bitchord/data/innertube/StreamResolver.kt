@@ -1,5 +1,6 @@
 package com.music.bitchord.data.innertube
 
+import com.music.bitchord.data.jellyfin.JellyfinBackend
 import com.music.bitchord.data.MonotonicClock
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.Http
@@ -274,6 +275,9 @@ object StreamResolver {
      * outside the buffer, and each range the cache fills in.
      */
     suspend fun resolve(videoId: String): String {
+        if (JellyfinBackend.active && JellyfinBackend.owns(videoId)) {
+            return JellyfinBackend.streamUrl(videoId) ?: error("Not signed in to Jellyfin")
+        }
         init
 
         recent[videoId]
@@ -597,6 +601,7 @@ object StreamResolver {
 
     /** The headers a media fetch for [url] must carry to match whoever minted it. */
     fun mediaHeadersFor(url: String): Map<String, String> =
+        if (JellyfinBackend.session.value?.let { url.startsWith(it.server) } == true) emptyMap() else
         InnerTubeXResolver.headersFor(url) ?: PlayerClient.forStreamUrl(url).mediaHeaders()
 
     private const val INNERTUBEX_ATTEMPTS = 3
@@ -1225,6 +1230,7 @@ object StreamResolver {
      * is memoised, so asking costs nothing beyond the first time.
      */
     suspend fun contentLength(videoId: String): Long? =
+        if (JellyfinBackend.owns(videoId)) null else
         resolve(videoId).toHttpUrlOrNull()?.queryParameter("clen")?.toLongOrNull()
 
     private class Resolved(val url: String, val at: Long)

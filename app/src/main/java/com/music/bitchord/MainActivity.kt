@@ -486,6 +486,10 @@ class MainActivity : AppCompatActivity() {
                 // longer exists and a page squeezed to a sliver to pay for it.
                 // A measured constraint cannot be stale — it is the very width
                 // the split is about to be laid out in.
+                val jellyfinSession by com.music.bitchord.data.jellyfin.JellyfinBackend.session.collectAsStateWithLifecycle()
+                if (jellyfinSession == null) {
+                    com.music.bitchord.ui.JellyfinLoginScreen()
+                } else
                 BoxWithConstraints(Modifier.fillMaxSize()) {
                     BitChordApp(
                         darkTheme = darkTheme,

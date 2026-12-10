@@ -3,6 +3,7 @@ package com.music.bitchord.data
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.innertube.Innertube
 import com.music.bitchord.data.innertube.InnertubeParser
+import com.music.bitchord.data.jellyfin.JellyfinBackend
 import com.music.bitchord.data.model.Account
 import com.music.bitchord.data.model.AccountChannel
 import com.music.bitchord.data.model.isExactArtistMatch
@@ -82,12 +83,16 @@ object YtMusicRepository {
      * it's empty and there's nothing more to fetch.
      */
     suspend fun home(): Result<HomeFeed> = call("home") {
+        if (JellyfinBackend.active) return@call JellyfinBackend.home()
         val home = Innertube.browse("FEmusic_home")
         HomeFeed(InnertubeParser.parseHome(home), InnertubeParser.continuationToken(home))
     }
 
     /** Recently played is rendered independently, at the top of the Play page. */
-    suspend fun homeRecentlyPlayed(): Result<HomeShelf?> = call("home:recent") { recentlyPlayed() }
+    suspend fun homeRecentlyPlayed(): Result<HomeShelf?> = call("home:recent") {
+        if (JellyfinBackend.active) return@call null
+        recentlyPlayed()
+    }
 
     /** Extra Play shelves are independently fetchable so each can appear as soon as it arrives. */
     suspend fun homeSupplement(browseId: String): Result<List<HomeShelf>> = call("home:$browseId") {
@@ -182,10 +187,14 @@ object YtMusicRepository {
      * a shelf on the home page and stops at [RECENT_LIMIT] so it stays a shelf,
      * whereas this is the page you open when twenty is not enough.
      */
-    suspend fun history(): Result<List<Song>> = call("history") { fetchHistory() }
+    suspend fun history(): Result<List<Song>> = call("history") {
+        if (JellyfinBackend.active) return@call JellyfinBackend.recentlyPlayed()
+        fetchHistory()
+    }
 
     /** Account listening history for the Recents feed. */
     suspend fun recents(): Result<List<Song>> = call("recents") {
+        if (JellyfinBackend.active) return@call JellyfinBackend.recentlyPlayed()
         if (Innertube.cookie != null) {
             val history = runCatching { fetchHistory() }.getOrDefault(emptyList())
             if (history.isNotEmpty()) return@call history
@@ -207,6 +216,7 @@ object YtMusicRepository {
      * Recommended discovery tracks for Quick Picks, strictly excluding listening history and recents.
      */
     suspend fun quickPicks(excludeSongIds: Set<String> = emptySet()): Result<List<Song>> = call("quickPicks") {
+        if (JellyfinBackend.active) return@call JellyfinBackend.recentlyPlayed()
         val homeRaw = runCatching { Innertube.browse("FEmusic_home") }.getOrNull()
         val shelves = if (homeRaw != null) InnertubeParser.parseHome(homeRaw) else emptyList()
 
@@ -339,6 +349,7 @@ object YtMusicRepository {
      */
     suspend fun searchPage(query: String, filter: SearchFilter, anonymous: Boolean = true): Result<SearchPage> =
         call("search:${filter.name}") {
+        if (JellyfinBackend.active) return@call SearchPage(JellyfinBackend.search(query, filter), null)
             InnertubeParser.parseSearchPage(
                 Innertube.search(query, filter.params, anonymous),
                 includeVideos = filter == SearchFilter.VIDEOS,
@@ -349,6 +360,7 @@ object YtMusicRepository {
 
     /** Fetches the next page of a search only when the result list needs it. */
     suspend fun searchContinuation(token: String, filter: SearchFilter): Result<SearchPage> = call("search:continuation") {
+        if (JellyfinBackend.active) return@call SearchPage(emptyList(), null)
         InnertubeParser.parseSearchPage(
             Innertube.searchContinuation(token),
             includeVideos = filter == SearchFilter.VIDEOS,
@@ -377,6 +389,7 @@ object YtMusicRepository {
      */
     suspend fun searchSuggestions(input: String): Result<List<String>> =
         call("suggest") {
+        if (JellyfinBackend.active) return@call emptyList<String>()
             InnertubeParser.parseSearchSuggestions(Innertube.searchSuggestions(input))
         }
 
@@ -398,6 +411,7 @@ object YtMusicRepository {
      */
     suspend fun searchTypeahead(input: String): Result<SearchPage> =
         call("typeahead:$input") {
+        if (JellyfinBackend.active) return@call SearchPage(if (input.isBlank()) emptyList() else JellyfinBackend.search(input.trim(), SearchFilter.ALL).take(8), null)
             val cards = InnertubeParser.parseSearchSuggestionEntities(Innertube.searchSuggestions(input))
                 .distinctBy { it.identityKey() }
             if (cards.isNotEmpty()) return@call SearchPage(cards, continuation = null)
@@ -440,6 +454,7 @@ object YtMusicRepository {
      * without a second check.
      */
     suspend fun resolveAudio(song: Song): Song {
+        if (JellyfinBackend.owns(song.videoId)) return song
         if (!song.isVideo) return song
         audioVersionCache[song.videoId]?.let { return it }
         officialVersion(song, wantAudio = true)?.let { audio ->
@@ -483,6 +498,7 @@ object YtMusicRepository {
      * for a catalogue track. Returns null when no video version is found.
      */
     suspend fun resolveVideo(song: Song): Song? {
+        if (JellyfinBackend.owns(song.videoId)) return null
         if (song.isVideo) return null
         videoVersionCache[song.videoId]?.let { return it }
         officialVersion(song, wantAudio = false)?.let { video ->
@@ -578,6 +594,7 @@ object YtMusicRepository {
      * no saved albums) is dropped rather than failing the whole page.
      */
     suspend fun library(): Result<LibraryPage> = call("library") {
+        if (JellyfinBackend.active) return@call JellyfinBackend.library()
         coroutineScope {
             // Liked Music is read one page at a time. The first page is what
             // the Library tab needs to fill and is published straight away;
@@ -655,6 +672,7 @@ object YtMusicRepository {
      */
     suspend fun radio(videoId: String, preferVideo: Boolean = false): Result<List<Song>> =
         call("radio:$videoId:$preferVideo") {
+        if (JellyfinBackend.active) return@call JellyfinBackend.radio(videoId)
             InnertubeParser.parseWatchQueue(Innertube.next(videoId), preferVideo = preferVideo)
         }
 
@@ -675,6 +693,7 @@ object YtMusicRepository {
      * is the honest answer to an ambiguous question rather than a wrong one.
      */
     suspend fun findArtistPageId(name: String): Result<String?> = call("artistByName:$name") {
+        if (JellyfinBackend.active) return@call JellyfinBackend.findArtistId(name)
         if (normalizedArtistName(name).isEmpty()) return@call null
         val filter = SearchFilter.ARTISTS
         InnertubeParser.parseSearchPage(Innertube.search(name, filter.params)).rows
@@ -692,6 +711,7 @@ object YtMusicRepository {
      * either way. A track's own watch queue entry always names both.
      */
     suspend fun trackLinks(videoId: String): Result<Song> = call("links:$videoId") {
+        if (JellyfinBackend.active) return@call JellyfinBackend.songById(videoId)
         InnertubeParser.parseWatchQueue(Innertube.next(videoId))
             .firstOrNull { it.videoId == videoId }
             ?: error("no watch entry for $videoId")
@@ -743,6 +763,10 @@ object YtMusicRepository {
      * being read — see [moreSongs].
      */
     suspend fun browseSongs(browseId: String): Result<SongPage> = call("browse:$browseId") {
+        if (JellyfinBackend.active) {
+            val (head, songs) = JellyfinBackend.collection(browseId)
+            return@call SongPage(songs, null, header = JellyfinBackend.header(head))
+        }
         val response = Innertube.browse(browseId)
         val page = if (browseId.startsWith("MPREb")) {
             albumPageOf(response)
@@ -814,6 +838,7 @@ object YtMusicRepository {
 
     /** The page [SongPage.continuation] points at. */
     suspend fun moreSongs(token: String): Result<SongPage> = call("browse:more") {
+        if (JellyfinBackend.active) return@call SongPage(emptyList(), null)
         pageOf(Innertube.browseContinuation(token), showByToken[token])
     }
 
@@ -880,6 +905,7 @@ object YtMusicRepository {
      * Takes as long as the list is long — see [songsPaged].
      */
     suspend fun allSongs(browseId: String): Result<List<Song>> = call("all:$browseId") {
+        if (JellyfinBackend.active) return@call JellyfinBackend.collection(browseId).second
         songsPaged(browseId).ifEmpty { error("No tracks here") }
     }
 
@@ -998,7 +1024,10 @@ object YtMusicRepository {
     }
 
     suspend fun rate(videoId: String, status: LikeStatus): Result<Unit> =
-        call("rate:$videoId") { Innertube.rate(videoId, status) }
+        call("rate:$videoId") {
+            if (JellyfinBackend.active) return@call JellyfinBackend.setFavorite(videoId, status == LikeStatus.LIKE)
+            Innertube.rate(videoId, status)
+        }
 
     /** Adds or removes a track from the library; [token] says which. */
     suspend fun setLibraryStatus(token: String): Result<Unit> =
@@ -1034,6 +1063,7 @@ object YtMusicRepository {
      * library-feed response.
      */
     suspend fun userPlaylists(): Result<List<UserPlaylist>> = call("playlists") {
+        if (JellyfinBackend.active) return@call emptyList<UserPlaylist>()
         InnertubeParser.parseUserPlaylists(libraryItemsPaged(LIBRARY_PLAYLISTS))
     }
 
@@ -1041,6 +1071,7 @@ object YtMusicRepository {
      * All playlists in user library (including Liked Music and saved playlists).
      */
     suspend fun libraryPlaylists(): Result<List<ShelfItem>> = call("libraryPlaylists") {
+        if (JellyfinBackend.active) return@call emptyList<ShelfItem>()
         InnertubeParser.parseLibraryItems(Innertube.browse(LIBRARY_PLAYLISTS))
     }
 
@@ -1085,6 +1116,7 @@ object YtMusicRepository {
      * name, rather than offering to reorder something it can't.
      */
     suspend fun playlistEntries(browseId: String): Result<List<Song>> = call("entries:$browseId") {
+        if (JellyfinBackend.active) return@call JellyfinBackend.collection(browseId).second
         val out = LinkedHashMap<String, Song>()
         var response = Innertube.browse(browseId)
         var page = 1
@@ -1133,6 +1165,7 @@ object YtMusicRepository {
      * their complete discography.
      */
     suspend fun artistPage(browseId: String): Result<ArtistPage> = call("artist:$browseId") {
+        if (JellyfinBackend.active) return@call JellyfinBackend.artistPage(browseId)
         val page = InnertubeParser.parseArtistPage(Innertube.browse(browseId))
         coroutineScope {
             val fullSongsDeferred = async {
@@ -1171,6 +1204,7 @@ object YtMusicRepository {
      * shelf.
      */
     suspend fun artistLanding(browseId: String): Result<ArtistPage> = call("artistLanding:$browseId") {
+        if (JellyfinBackend.active) return@call JellyfinBackend.artistPage(browseId)
         InnertubeParser.parseArtistPage(Innertube.browse(browseId))
     }
 
@@ -1208,6 +1242,7 @@ object YtMusicRepository {
      * that shelf's More opens, and it answers in one request.
      */
     suspend fun mixedForYou(): Result<List<ShelfItem>> = call("mixedForYou") {
+        if (JellyfinBackend.active) return@call emptyList<ShelfItem>()
         if (Innertube.cookie == null) return@call emptyList()
         InnertubeParser.parseTwoRowItemsDeep(Innertube.browse("FEmusic_mixed_for_you"))
     }
@@ -1260,6 +1295,7 @@ object YtMusicRepository {
      * [recentlyPlayed] ever sees a stale copy.
      */
     suspend fun recentHistory(): Result<List<Song>> = call("history:recent") {
+        if (JellyfinBackend.active) return@call JellyfinBackend.recentlyPlayed()
         if (Innertube.cookie == null) return@call emptyList()
         val memo = historyMemo
         if (memo != null && memo.cookie == Innertube.cookie &&
