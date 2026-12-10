@@ -96,6 +96,7 @@ object YtMusicRepository {
 
     /** Extra Play shelves are independently fetchable so each can appear as soon as it arrives. */
     suspend fun homeSupplement(browseId: String): Result<List<HomeShelf>> = call("home:$browseId") {
+        if (JellyfinBackend.active) return@call emptyList<HomeShelf>()
         shelvesOf(browseId)
     }
 
@@ -351,7 +352,7 @@ object YtMusicRepository {
      */
     suspend fun searchPage(query: String, filter: SearchFilter, anonymous: Boolean = true): Result<SearchPage> =
         call("search:${filter.name}") {
-        if (JellyfinBackend.active) return@call SearchPage(JellyfinBackend.search(query, filter), null)
+        if (JellyfinBackend.jfOnly) return@call SearchPage(JellyfinBackend.search(query, filter), null)
             InnertubeParser.parseSearchPage(
                 Innertube.search(query, filter.params, anonymous),
                 includeVideos = filter == SearchFilter.VIDEOS,
@@ -362,7 +363,7 @@ object YtMusicRepository {
 
     /** Fetches the next page of a search only when the result list needs it. */
     suspend fun searchContinuation(token: String, filter: SearchFilter): Result<SearchPage> = call("search:continuation") {
-        if (JellyfinBackend.active) return@call SearchPage(emptyList(), null)
+        if (JellyfinBackend.jfOnly) return@call SearchPage(emptyList(), null)
         InnertubeParser.parseSearchPage(
             Innertube.searchContinuation(token),
             includeVideos = filter == SearchFilter.VIDEOS,
@@ -391,7 +392,7 @@ object YtMusicRepository {
      */
     suspend fun searchSuggestions(input: String): Result<List<String>> =
         call("suggest") {
-        if (JellyfinBackend.active) return@call emptyList<String>()
+        if (JellyfinBackend.jfOnly) return@call emptyList<String>()
             InnertubeParser.parseSearchSuggestions(Innertube.searchSuggestions(input))
         }
 
@@ -413,7 +414,7 @@ object YtMusicRepository {
      */
     suspend fun searchTypeahead(input: String): Result<SearchPage> =
         call("typeahead:$input") {
-        if (JellyfinBackend.active) return@call SearchPage(if (input.isBlank()) emptyList() else JellyfinBackend.search(input.trim(), SearchFilter.ALL).take(8), null)
+        if (JellyfinBackend.jfOnly) return@call SearchPage(if (input.isBlank()) emptyList() else JellyfinBackend.search(input.trim(), SearchFilter.ALL).take(8), null)
             val cards = InnertubeParser.parseSearchSuggestionEntities(Innertube.searchSuggestions(input))
                 .distinctBy { it.identityKey() }
             if (cards.isNotEmpty()) return@call SearchPage(cards, continuation = null)
@@ -695,7 +696,7 @@ object YtMusicRepository {
      * is the honest answer to an ambiguous question rather than a wrong one.
      */
     suspend fun findArtistPageId(name: String): Result<String?> = call("artistByName:$name") {
-        if (JellyfinBackend.active) return@call JellyfinBackend.findArtistId(name)
+        if (JellyfinBackend.jfOnly) return@call JellyfinBackend.findArtistId(name)
         if (normalizedArtistName(name).isEmpty()) return@call null
         val filter = SearchFilter.ARTISTS
         InnertubeParser.parseSearchPage(Innertube.search(name, filter.params)).rows
@@ -1167,7 +1168,7 @@ object YtMusicRepository {
      * their complete discography.
      */
     suspend fun artistPage(browseId: String): Result<ArtistPage> = call("artist:$browseId") {
-        if (JellyfinBackend.active) return@call JellyfinBackend.artistPage(browseId)
+        if (JellyfinBackend.jfOnly || JellyfinBackend.ownsBrowse(browseId)) return@call JellyfinBackend.artistPage(browseId)
         val page = InnertubeParser.parseArtistPage(Innertube.browse(browseId))
         coroutineScope {
             val fullSongsDeferred = async {
@@ -1206,7 +1207,7 @@ object YtMusicRepository {
      * shelf.
      */
     suspend fun artistLanding(browseId: String): Result<ArtistPage> = call("artistLanding:$browseId") {
-        if (JellyfinBackend.active) return@call JellyfinBackend.artistPage(browseId)
+        if (JellyfinBackend.jfOnly || JellyfinBackend.ownsBrowse(browseId)) return@call JellyfinBackend.artistPage(browseId)
         InnertubeParser.parseArtistPage(Innertube.browse(browseId))
     }
 

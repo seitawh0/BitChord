@@ -85,7 +85,8 @@ object OfflinePlaylists {
 
     fun isOfflinePlaylist(browseId: String?): Boolean = browseId?.startsWith(PREFIX) == true
 
-    fun isLikedPage(browseId: String?): Boolean = browseId == PREFIX + LIKED_ID
+    fun isLikedPage(browseId: String?): Boolean =
+        browseId == PREFIX + LIKED_ID || browseId == com.music.bitchord.data.jellyfin.JellyfinBackend.LIKED
 
     fun get(browseId: String?): OfflinePlaylist? {
         val id = browseId?.takeIf { it.startsWith(PREFIX) }?.removePrefix(PREFIX) ?: return null

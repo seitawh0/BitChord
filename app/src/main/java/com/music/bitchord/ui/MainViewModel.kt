@@ -2187,6 +2187,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * history on.
      */
     fun loadHistory() {
+        if (com.music.bitchord.data.jellyfin.JellyfinBackend.active) {
+            _history.value = UiState.Loading
+            viewModelScope.launch {
+                _history.value = runCatching {
+                    com.music.bitchord.data.jellyfin.JellyfinBackend
+                        .collection(com.music.bitchord.data.jellyfin.JellyfinBackend.ACTIVITY).second
+                }.fold(
+                    onSuccess = { songs ->
+                        if (songs.isEmpty()) UiState.Error(text(R.string.history_empty)) else UiState.Success(songs)
+                    },
+                    onFailure = { UiState.Error(it.friendly()) },
+                )
+            }
+            return
+        }
         if (!_signedIn.value) {
             _history.value = UiState.Error(text(R.string.history_sign_in_required))
             return

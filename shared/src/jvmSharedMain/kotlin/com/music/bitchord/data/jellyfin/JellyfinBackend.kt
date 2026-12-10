@@ -111,10 +111,14 @@ object JellyfinBackend {
      * Switching YouTube on in Sources hands the catalogue back to YouTube; Jellyfin tracks
      * that are already in a queue or a download still play ([isSignedIn] and [owns] decide that).
      */
-    val active: Boolean get() = isSignedIn && !_youtubeEnabled.value
+    val active: Boolean get() = isSignedIn
+    /** Jellyfin serves search and artist pages only while YouTube Music is off. */
+    val jfOnly: Boolean get() = isSignedIn && !_youtubeEnabled.value
 
     /** Whether [id] is one of ours rather than a YouTube video id. */
     fun owns(id: String): Boolean = ITEM_ID.matches(id)
+    /** A browse id minted by us (UC<id> / MPREb_<id> / VL<id>), as opposed to a YouTube one. */
+    fun ownsBrowse(b: String): Boolean = isSignedIn && (owns(b.removePrefix(ARTIST)) || owns(b.removePrefix(ALBUM)) || owns(b.removePrefix(PLAYLIST)))
 
     fun init(store: JellyfinStore, deviceName: String, deviceId: String) {
         this.store = store

@@ -280,22 +280,12 @@ private fun LibraryLinkList(links: List<LibraryLink>, onClick: (ShelfItem) -> Un
                         modifier = Modifier.size(LINK_ICON_SIZE),
                     )
                 } else {
-                    // JellyChord: a bright gradient tile behind each row's glyph.
-                    val (c1, c2) = LINK_TILE_COLORS[index % LINK_TILE_COLORS.size]
-                    Box(
-                        modifier = Modifier
-                            .size(LINK_ICON_SIZE + 10.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Brush.linearGradient(listOf(c1, c2))),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = link.icon,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(LINK_ICON_SIZE - 4.dp),
-                        )
-                    }
+                    Icon(
+                        imageVector = link.icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.size(LINK_ICON_SIZE),
+                    )
                 }
                 Spacer(Modifier.width(LINK_ICON_GAP))
                 Text(
@@ -588,7 +578,6 @@ private fun LazyListScope.jellyfinLibrary(
             LibraryLink(ShelfItem("Albums", "${albums.size}", null, videoId = null, browseId = "jf:albums"), BitChordIcons.Library),
             LibraryLink(ShelfItem("Tracks", "", null, videoId = null, browseId = JellyfinBackend.TRACKS), BitChordIcons.MusicNote),
             LibraryLink(ShelfItem("Downloads", "", null, videoId = null, browseId = "local:downloads"), BitChordIcons.Download),
-            LibraryLink(ShelfItem("Activity", "", null, videoId = null, browseId = JellyfinBackend.ACTIVITY), BitChordIcons.Clock),
         )
         LibraryLinkList(
             links = rows,
