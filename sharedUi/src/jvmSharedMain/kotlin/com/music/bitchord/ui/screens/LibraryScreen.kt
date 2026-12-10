@@ -458,7 +458,8 @@ fun LibraryGridPage(
     // pinned cards included.
     val sortedAll = shelf.pinnedFirst(pinnedPlaylists).sortedForLibrary(librarySort)
     // JellyChord: a filter box over the grid, so a big Albums list can be searched.
-    var filterText by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf("") }
+    val filterState = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf("") }
+    val filterText = filterState.value
     val sortedShelf = if (filterText.isBlank()) sortedAll else sortedAll.copy(
         items = sortedAll.items.filter {
             it.title.contains(filterText.trim(), ignoreCase = true) ||
@@ -478,7 +479,7 @@ fun LibraryGridPage(
             item(key = "jc-filter", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                 androidx.compose.material3.OutlinedTextField(
                     value = filterText,
-                    onValueChange = { filterText = it },
+                    onValueChange = { filterState.value = it },
                     singleLine = true,
                     placeholder = { androidx.compose.material3.Text("Search ${shelf.title.lowercase()}") },
                     shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
