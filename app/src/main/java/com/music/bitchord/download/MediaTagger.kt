@@ -82,6 +82,13 @@ object MediaTagger {
 
     /** Fetch artwork before publication so batch downloads can overlap it with audio. */
     internal fun artworkFor(context: Context, track: Song): Artwork? {
+        // A Jellyfin cover is embedded exactly as the server holds it, so a download never
+        // looks worse than the library it came from.
+        if (com.music.bitchord.data.jellyfin.JellyfinBackend.owns(track.videoId)) {
+            com.music.bitchord.data.jellyfin.JellyfinBackend.originalCover(track)?.let { (bytes, mime) ->
+                return Artwork(bytes, mime)
+            }
+        }
         val thumbnailUrl = track.thumbnailUrl
         if (thumbnailUrl.isNullOrBlank()) {
             // Said out loud rather than returned as a quiet null. An album's own

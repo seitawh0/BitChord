@@ -1500,6 +1500,9 @@ object Downloads {
      *   a mid-download refusal and has to ask for the same rung it started on.
      */
     private suspend fun routeFor(context: Context, track: Song, quality: DownloadQuality): Route {
+        if (com.music.bitchord.data.jellyfin.JellyfinBackend.owns(track.videoId)) {
+            return jellyfinRoute(track, quality)
+        }
         val row = SourceRegistry.parseTrackKey(track.videoId)
         row?.let { (configId, trackId) ->
             fromRow(track, configId, trackId, quality)?.let { kept ->
@@ -1527,6 +1530,92 @@ object Downloads {
                 Downloader.fetch(track.videoId, stream, quality.maxKbps, requireM4a, sink, onProgress)
             },
         )
+    }
+
+    /**
+     * A Jellyfin track, fetched from the server it came from and never from anywhere else.
+     *
+     * Which form it takes follows the download quality: Lossless keeps the original file, High turns
+     * hi-res lossless into CD-quality FLAC, Standard turns lossless into Opus. Each candidate is probed
+     * before it is trusted, so a server that cannot transcode falls through to the original.
+     */
+    private suspend fun jellyfinRoute(track: Song, quality: DownloadQuality): Route {
+        val mode = when (quality) {
+            DownloadQuality.LOSSLESS -> com.music.bitchord.data.jellyfin.JellyfinBackend.DownloadMode.ORIGINAL
+            DownloadQuality.HIGH -> com.music.bitchord.data.jellyfin.JellyfinBackend.DownloadMode.CD_FLAC
+            DownloadQuality.STANDARD -> com.music.bitchord.data.jellyfin.JellyfinBackend.DownloadMode.OPUS
+        }
+        val candidates = com.music.bitchord.data.jellyfin.JellyfinBackend.downloadCandidates(track.videoId, mode)
+        for (candidate in candidates) {
+            val probe = Downloader.probe(candidate.url, emptyMap()) as? Downloader.Probe.File ?: continue
+            val container = probe.container
+            val fixTotal = candidate.flacTotalSamples.takeIf { container == Downloader.Container.FLAC }
+            return Route(
+                extension = container.extension,
+                mimeType = container.mimeType,
+                describe = "Jellyfin ${candidate.label}",
+                downloadFormat = when (container) {
+                    Downloader.Container.FLAC -> "FLAC"
+                    Downloader.Container.OGG -> "OPUS"
+                    else -> null
+                },
+                write = { sink, onProgress ->
+                    val target = if (fixTotal != null) FlacLengthFix(sink, fixTotal) else sink
+                    Downloader.fetchDirect(candidate.url, emptyMap(), target, onProgress)
+                    target.flush()
+                },
+            )
+        }
+        error("Couldn't download this song from Jellyfin — check the connection")
+    }
+
+    /**
+     * A re-encoded FLAC arrives from a pipe, so its header says the length is unknown, and a player
+     * cannot seek in a file whose length it does not know. The length is known from the catalogue,
+     * so it is written into the header on the way through. The rest of the file is left as it came.
+     */
+    private class FlacLengthFix(private val out: OutputStream, private val totalSamples: Long) : OutputStream() {
+        private val head = ByteArray(42)
+        private var filled = 0
+        private var passthrough = false
+
+        override fun write(b: Int) { write(byteArrayOf(b.toByte()), 0, 1) }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (passthrough) { out.write(b, off, len); return }
+            val take = minOf(len, head.size - filled)
+            System.arraycopy(b, off, head, filled, take)
+            filled += take
+            if (filled < head.size) return
+            patch()
+            out.write(head, 0, head.size)
+            passthrough = true
+            if (len > take) out.write(b, off + take, len - take)
+        }
+
+        private fun patch() {
+            val streamInfo = head[0] == 'f'.code.toByte() && head[1] == 'L'.code.toByte() &&
+                head[2] == 'a'.code.toByte() && head[3] == 'C'.code.toByte() && (head[4].toInt() and 0x7F) == 0
+            val known = ((head[21].toInt() and 0x0F).toLong() shl 32) or
+                ((head[22].toLong() and 0xFF) shl 24) or ((head[23].toLong() and 0xFF) shl 16) or
+                ((head[24].toLong() and 0xFF) shl 8) or (head[25].toLong() and 0xFF)
+            if (!streamInfo || known != 0L || totalSamples <= 0 || totalSamples >= (1L shl 36)) return
+            head[21] = ((head[21].toInt() and 0xF0) or ((totalSamples shr 32).toInt() and 0x0F)).toByte()
+            head[22] = (totalSamples shr 24).toByte()
+            head[23] = (totalSamples shr 16).toByte()
+            head[24] = (totalSamples shr 8).toByte()
+            head[25] = totalSamples.toByte()
+        }
+
+        override fun flush() {
+            if (passthrough) out.flush()
+        }
+
+        override fun close() {
+            // A file shorter than a header has nothing to fix; pass what there is.
+            if (!passthrough && filled > 0) { out.write(head, 0, filled); passthrough = true }
+            out.flush()
+        }
     }
 
     /**

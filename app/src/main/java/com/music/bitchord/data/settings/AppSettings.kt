@@ -117,13 +117,13 @@ enum class DownloadQuality(
     /** Whether a source's bit-exact file is worth keeping, or a transcode will do. */
     val keepsLossless: Boolean,
 ) {
-    STANDARD(128, "Standard", "~128 kbps Opus · fits more on the device", "~4 MB", false),
-    HIGH(Int.MAX_VALUE, "High", "Best audio on offer; source quality first", "~8 MB", false),
+    STANDARD(128, "Standard", "Smallest: lossless becomes Opus 160 kbps", "~5 MB", false),
+    HIGH(Int.MAX_VALUE, "High", "CD-quality FLAC: hi-res is downsampled, the rest stays as it is", "~30 MB", false),
     LOSSLESS(
         Int.MAX_VALUE,
         "Lossless",
-        "Bit-exact if a source has it, best Opus if not",
-        "~35 MB",
+        "The original file, untouched",
+        "original size",
         true,
     ),
 }
@@ -228,7 +228,7 @@ object AppSettings {
      * path already did on an uncapped connection, and [migrateDownloadQuality]
      * keeps it that way for the people it didn't.
      */
-    val downloadQuality = MutableStateFlow(DownloadQuality.LOSSLESS)
+    val downloadQuality = MutableStateFlow(DownloadQuality.HIGH)
 
     /**
      * Refuse to start a download while the connection charges for data.
@@ -1294,6 +1294,15 @@ object AppSettings {
      * and [wifiOnlyDownloads] is now where that is said.
      */
     private fun migrateDownloadQuality() {
+        // JellyChord: once per install, downloads start at High (CD-quality FLAC, hi-res downsampled)
+        // instead of the untouched original. Changing it afterwards in Settings sticks.
+        if (!prefs.getBoolean("jellychord_download_default_v1", false)) {
+            prefs.edit()
+                .putString(KEY_QUALITY_DOWNLOAD, DownloadQuality.HIGH.name)
+                .putBoolean("jellychord_download_default_v1", true)
+                .apply()
+            return
+        }
         if (prefs.contains(KEY_QUALITY_DOWNLOAD)) return
         // Was derived from the old `losslessAudio` switch, which defaulted to
         // on; LOSSLESS is what that produced for all but the few installs that
@@ -1302,8 +1311,8 @@ object AppSettings {
     }
 
     private fun readDownloadQuality(): DownloadQuality {
-        val stored = prefs.getString(KEY_QUALITY_DOWNLOAD, null) ?: return DownloadQuality.LOSSLESS
-        return runCatching { DownloadQuality.valueOf(stored) }.getOrDefault(DownloadQuality.LOSSLESS)
+        val stored = prefs.getString(KEY_QUALITY_DOWNLOAD, null) ?: return DownloadQuality.HIGH
+        return runCatching { DownloadQuality.valueOf(stored) }.getOrDefault(DownloadQuality.HIGH)
     }
 
     /**

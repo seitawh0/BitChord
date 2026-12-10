@@ -312,6 +312,110 @@ object JellyfinBackend {
         }
     }
 
+    // ---- downloads -------------------------------------------------------------------------
+
+    /** What the server says about the original file of one track. */
+    data class SourceInfo(
+        val codec: String,
+        val bitDepth: Int?,
+        val sampleRate: Int?,
+        val bitrateKbps: Int?,
+        val durationSec: Double?,
+    ) {
+        val lossless: Boolean get() = codec.lowercase() in LOSSLESS_CODECS || codec.lowercase().startsWith("pcm")
+    }
+
+    /** One way of fetching a track, tried in order until one of them answers with audio. */
+    data class DownloadCandidate(
+        val url: String,
+        val label: String,
+        /** Set when the server re-encodes to FLAC: its streamed header has no length, which [flacTotalSamples] fills in. */
+        val flacSampleRate: Int? = null,
+        val durationSec: Double? = null,
+    ) {
+        val flacTotalSamples: Long?
+            get() = if (flacSampleRate != null && durationSec != null) Math.round(durationSec * flacSampleRate) else null
+    }
+
+    enum class DownloadMode { ORIGINAL, CD_FLAC, OPUS }
+
+    private val LOSSLESS_CODECS = setOf("flac", "alac", "wav", "wavpack", "ape", "aiff", "dsd", "dsf", "tta", "truehd")
+
+    suspend fun sourceInfo(itemId: String): SourceInfo {
+        val o = get("/Users/${uid()}/Items/$itemId")
+        val source = o.arr("MediaSources").firstOrNull()?.jsonObject
+        val stream = source?.arr("MediaStreams")?.map { it.jsonObject }?.firstOrNull { it.str("Type") == "Audio" }
+        return SourceInfo(
+            codec = stream.str("Codec") ?: source.str("Container") ?: "",
+            bitDepth = stream.str("BitDepth")?.toIntOrNull(),
+            sampleRate = stream.str("SampleRate")?.toIntOrNull(),
+            bitrateKbps = (stream.str("BitRate") ?: source.str("Bitrate"))?.toLongOrNull()?.let { (it / 1000).toInt() },
+            durationSec = (source.str("RunTimeTicks") ?: o.str("RunTimeTicks"))?.toLongOrNull()?.let { it / 10_000_000.0 },
+        )
+    }
+
+    /**
+     * The URLs to try for [itemId], best first. The last one is always the untouched original, so a
+     * server that cannot transcode still gives a download.
+     *
+     *  - [DownloadMode.ORIGINAL]: the file as it is.
+     *  - [DownloadMode.CD_FLAC]: hi-res lossless (more than 16 bit or above 48 kHz) becomes 16-bit
+     *    FLAC at 44.1 or 48 kHz — bit-exact for a CD, inaudible against the master. Anything else is
+     *    kept as it is, because re-encoding it can only lose quality and gains nothing.
+     *  - [DownloadMode.OPUS]: lossless, and lossy above 200 kbps, becomes Opus at 160 kbps.
+     */
+    suspend fun downloadCandidates(itemId: String, mode: DownloadMode): List<DownloadCandidate> {
+        val s = _session.value ?: error("Not signed in to Jellyfin")
+        val original = DownloadCandidate(downloadUrl(itemId) ?: error("Not signed in to Jellyfin"), "original file")
+        if (mode == DownloadMode.ORIGINAL) return listOf(original)
+        val info = runCatching { sourceInfo(itemId) }.getOrNull() ?: return listOf(original)
+        val base = "${s.server}/Audio/$itemId/stream?deviceId=${enc(deviceId)}&api_key=${s.token}"
+        return when (mode) {
+            DownloadMode.CD_FLAC -> {
+                val hiRes = info.lossless && ((info.bitDepth ?: 0) > 16 || (info.sampleRate ?: 0) > 48_000)
+                if (!hiRes) return listOf(original)
+                val rate = if ((info.sampleRate ?: 44_100) % 44_100 == 0) 44_100 else 48_000
+                listOf(
+                    DownloadCandidate(
+                        "$base&audioCodec=flac&container=flac&maxAudioBitDepth=16&audioSampleRate=$rate",
+                        "FLAC 16-bit/${rate / 1000.0} kHz", flacSampleRate = rate, durationSec = info.durationSec,
+                    ),
+                    original,
+                )
+            }
+            DownloadMode.OPUS -> {
+                val worthIt = info.lossless || (info.bitrateKbps ?: 0) > 200
+                if (!worthIt) return listOf(original)
+                listOf(
+                    DownloadCandidate("$base&audioCodec=opus&container=ogg&audioBitRate=160000", "Opus 160 kbps"),
+                    DownloadCandidate("$base&audioCodec=opus&container=opus&audioBitRate=160000", "Opus 160 kbps"),
+                    original,
+                )
+            }
+            DownloadMode.ORIGINAL -> listOf(original)
+        }
+    }
+
+    /** The cover exactly as stored on the server: not resized, not re-encoded. Blocking; call off the main thread. */
+    fun originalCover(song: Song): Pair<ByteArray, String>? {
+        val s = _session.value ?: return null
+        val ids = listOfNotNull(song.albumId?.removePrefix(ALBUM), song.videoId).distinct()
+        for (id in ids) {
+            val request = Request.Builder().url("${s.server}/Items/$id/Images/Primary")
+                .header("Authorization", authHeader(s.token)).build()
+            val got = runCatching {
+                http.newCall(request).execute().use { res ->
+                    if (res.code != 200) return@use null
+                    val mime = res.header("Content-Type")?.substringBefore(';')?.trim() ?: "image/jpeg"
+                    val bytes = res.body.bytes()
+                    if (bytes.isEmpty() || bytes.size > 16 * 1024 * 1024) null else bytes to mime
+                }
+            }.getOrNull()
+            if (got != null) return got
+        }
+        return null
+    }
+
     // ---- plumbing --------------------------------------------------------------------------
 
     private suspend fun shelf(title: String, query: String): HomeShelf? =
