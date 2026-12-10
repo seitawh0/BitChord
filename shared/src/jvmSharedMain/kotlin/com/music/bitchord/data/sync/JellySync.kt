@@ -151,6 +151,9 @@ object JellySync {
 
     // ---- derived state ---------------------------------------------------------------------
 
+    /** Every listening event from all devices, for the Activity screen. */
+    fun playEvents(): List<Ev> = synchronized(lock) { (own + others).filter { it.k == "play" }.distinctBy { it.id } }
+
     fun stats(): Stats = synchronized(lock) {
         val per = HashMap<String, Pair<Long, Long>>(); val last = HashMap<String, Long>()
         var total = base.ms + othersBase.ms; var plays = base.cnt + othersBase.cnt

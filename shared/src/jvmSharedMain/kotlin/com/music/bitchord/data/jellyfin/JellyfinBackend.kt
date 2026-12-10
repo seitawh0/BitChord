@@ -407,6 +407,9 @@ object JellyfinBackend {
         get("/Items/$itemId/InstantMix?userId=${uid()}&Limit=50&Fields=$FIELDS")
             .arr("Items").map { song(it.jsonObject) }
 
+    suspend fun songsByIds(ids: List<String>): List<Song> =
+        ids.filter(::owns).chunked(60).flatMap { c -> items("Ids=${c.joinToString(",")}").map(::song) }
+
     suspend fun songById(itemId: String): Song = song(get("/Users/${uid()}/Items/$itemId"))
 
     suspend fun findArtistId(name: String): String? = runCatching {
