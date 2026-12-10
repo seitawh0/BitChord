@@ -204,6 +204,7 @@ fun SettingsScreen(
     onLyricsSources: () -> Unit,
     onTranslationLanguage: () -> Unit,
     onSources: () -> Unit,
+    onJellyfin: () -> Unit = {},
     onListenTogether: () -> Unit,
     onWearOs: () -> Unit,
     onSpotifyCanvasAuth: () -> Unit,
@@ -519,6 +520,15 @@ fun SettingsScreen(
             // [SourceResolver.requestForNow][com.music.bitchord.data.sources.SourceResolver.requestForNow].
             SearchableSettingsGroup(search, header = stringResource(R.string.audio_quality)) {
                 val sourceTitle = stringResource(R.string.source)
+                // JellyChord: the Jellyfin page, next to Sources.
+                row("Jellyfin", "Server, account and library", "jellyfin", "server", "library", "sign out", "offline", "liked") {
+                    SettingsRow(
+                        icon = SfIcons.Dns,
+                        title = "Jellyfin",
+                        subtitle = "Server, account and library",
+                        onClick = onJellyfin,
+                    )
+                }
                 val sourceSubtitle = stringResource(R.string.sources_subtitle)
                 row(sourceTitle, sourceSubtitle, "addon", "lossless") {
                     SettingsRow(

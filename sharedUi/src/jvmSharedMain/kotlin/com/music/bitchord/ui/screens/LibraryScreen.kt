@@ -456,7 +456,15 @@ fun LibraryGridPage(
     // Pinning wins over the default order, but an explicit sort is a stronger,
     // more deliberate signal than a pin and is left to reorder the whole grid,
     // pinned cards included.
-    val sortedShelf = shelf.pinnedFirst(pinnedPlaylists).sortedForLibrary(librarySort)
+    val sortedAll = shelf.pinnedFirst(pinnedPlaylists).sortedForLibrary(librarySort)
+    // JellyChord: a filter box over the grid, so a big Albums list can be searched.
+    var filterText by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf("") }
+    val sortedShelf = if (filterText.isBlank()) sortedAll else sortedAll.copy(
+        items = sortedAll.items.filter {
+            it.title.contains(filterText.trim(), ignoreCase = true) ||
+                it.subtitle.contains(filterText.trim(), ignoreCase = true)
+        },
+    )
     BoxWithConstraints(modifier.fillMaxSize()) {
         val grid = libraryGrid(maxWidth - PAGE_GUTTER * 2)
         LazyVerticalGrid(
@@ -467,6 +475,16 @@ fun LibraryGridPage(
             verticalArrangement = Arrangement.spacedBy(20.dp),
             modifier = Modifier.padding(horizontal = PAGE_GUTTER),
         ) {
+            item(key = "jc-filter", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                androidx.compose.material3.OutlinedTextField(
+                    value = filterText,
+                    onValueChange = { filterText = it },
+                    singleLine = true,
+                    placeholder = { androidx.compose.material3.Text("Search ${shelf.title.lowercase()}") },
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             if (onNewPlaylist != null) {
                 item(key = "leading") {
                     NewShelfCard(

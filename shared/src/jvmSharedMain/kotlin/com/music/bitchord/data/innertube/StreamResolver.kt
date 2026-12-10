@@ -275,7 +275,7 @@ object StreamResolver {
      * outside the buffer, and each range the cache fills in.
      */
     suspend fun resolve(videoId: String): String {
-        if (JellyfinBackend.active && JellyfinBackend.owns(videoId)) {
+        if (JellyfinBackend.isSignedIn && JellyfinBackend.owns(videoId)) {
             return JellyfinBackend.streamUrl(videoId) ?: error("Not signed in to Jellyfin")
         }
         init

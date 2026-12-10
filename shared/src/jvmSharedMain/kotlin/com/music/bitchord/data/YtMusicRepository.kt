@@ -1027,7 +1027,7 @@ object YtMusicRepository {
 
     suspend fun rate(videoId: String, status: LikeStatus): Result<Unit> =
         call("rate:$videoId") {
-            if (JellyfinBackend.active) return@call JellyfinBackend.setFavorite(videoId, status == LikeStatus.LIKE)
+            if (JellyfinBackend.active || JellyfinBackend.owns(videoId)) return@call JellyfinBackend.setFavorite(videoId, status == LikeStatus.LIKE)
             Innertube.rate(videoId, status)
         }
 

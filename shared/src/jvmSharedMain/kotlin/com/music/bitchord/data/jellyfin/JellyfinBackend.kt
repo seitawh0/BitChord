@@ -11,7 +11,10 @@ import com.music.bitchord.data.model.LibraryPage
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.ShelfItem
+import com.music.bitchord.data.model.TopPick
+import com.music.bitchord.data.model.TopPickKind
 import com.music.bitchord.data.model.Song
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -51,6 +54,12 @@ object JellyfinBackend {
     interface JellyfinStore {
         fun load(): Session?
         fun save(session: Session?)
+        /** Small on/off settings that outlive a sign-out ("youtube", "autoLiked"). */
+        fun loadFlag(key: String): Boolean = false
+        fun saveFlag(key: String, value: Boolean) {}
+        /** The last answer of a list the server gave, so it can still be shown offline. */
+        fun loadCache(key: String): String? = null
+        fun saveCache(key: String, text: String) {}
     }
 
     private const val ALBUM = "MPREb_"
@@ -78,8 +87,30 @@ object JellyfinBackend {
     val session: StateFlow<Session?> = _session
     val isSignedIn: Boolean get() = _session.value != null
 
-    /** True when Jellyfin is the catalogue in use. Repositories check this before touching YouTube. */
-    val active: Boolean get() = isSignedIn
+    private val _youtubeEnabled = MutableStateFlow(false)
+    /** Whether YouTube Music is switched on next to Jellyfin. Off by default: Jellyfin is the only catalogue. */
+    val youtubeEnabled: StateFlow<Boolean> = _youtubeEnabled
+
+    private val _autoDownloadLiked = MutableStateFlow(false)
+    /** Whether every liked song is saved to the device as it is liked. */
+    val autoDownloadLiked: StateFlow<Boolean> = _autoDownloadLiked
+
+    fun setYoutubeEnabled(on: Boolean) {
+        _youtubeEnabled.value = on
+        runCatching { store?.saveFlag("youtube", on) }
+    }
+
+    fun setAutoDownloadLiked(on: Boolean) {
+        _autoDownloadLiked.value = on
+        runCatching { store?.saveFlag("autoLiked", on) }
+    }
+
+    /**
+     * True when Jellyfin is the catalogue in use. Repositories check this before touching YouTube.
+     * Switching YouTube on in Sources hands the catalogue back to YouTube; Jellyfin tracks
+     * that are already in a queue or a download still play ([isSignedIn] and [owns] decide that).
+     */
+    val active: Boolean get() = isSignedIn && !_youtubeEnabled.value
 
     /** Whether [id] is one of ours rather than a YouTube video id. */
     fun owns(id: String): Boolean = ITEM_ID.matches(id)
@@ -89,6 +120,8 @@ object JellyfinBackend {
         this.deviceName = deviceName
         this.deviceId = deviceId
         _session.value = runCatching { store.load() }.getOrNull()
+        _youtubeEnabled.value = runCatching { store.loadFlag("youtube") }.getOrDefault(false)
+        _autoDownloadLiked.value = runCatching { store.loadFlag("autoLiked") }.getOrDefault(false)
     }
 
     // ---- sign-in ---------------------------------------------------------------------------
@@ -174,7 +207,7 @@ object JellyfinBackend {
     /** Tracks of an album, playlist, or an artist's songs — whichever the prefixed id names. */
     suspend fun collection(browseId: String): Pair<BrowseItem?, List<Song>> {
         if (browseId == LIKED) {
-            return null to items("IncludeItemTypes=Audio&Filters=IsFavorite&SortBy=DateCreated&SortOrder=Descending&Limit=5000").map(::song)
+            return null to items("IncludeItemTypes=Audio&Filters=IsFavorite&SortBy=DateCreated&SortOrder=Descending&Limit=5000", "liked").map(::song)
         }
         if (browseId == TRACKS) {
             return null to items("IncludeItemTypes=Audio&SortBy=SortName&Limit=10000").map(::song)
@@ -255,6 +288,64 @@ object JellyfinBackend {
         return HomeFeed(shelves, continuation = null)
     }
 
+    // ---- top picks ---------------------------------------------------------------------------
+
+    /**
+     * Home's lead row of tall cards: the newest albums on the server, alternating with artists
+     * the listener plays most (or random ones, until there is a history to read).
+     */
+    suspend fun topPicks(): List<TopPick> {
+        val albums = items("IncludeItemTypes=MusicAlbum&SortBy=DateCreated&SortOrder=Descending&Limit=6")
+            .take(3)
+            .map { o ->
+                val id = o.str("Id").orEmpty()
+                TopPick(
+                    kind = TopPickKind.LATEST_RELEASE,
+                    title = o.str("Name") ?: "?",
+                    subtitle = listOfNotNull("Album", o.str("ProductionYear")).joinToString(" • "),
+                    artistName = o.str("AlbumArtist"),
+                    images = listOfNotNull(imageUrl(id, primaryTag(o))),
+                    browseId = ALBUM + id,
+                )
+            }
+        val played = runCatching {
+            items("IncludeItemTypes=Audio&Filters=IsPlayed&SortBy=PlayCount&SortOrder=Descending&Limit=60")
+        }.getOrDefault(emptyList())
+        val favouriteIds = played
+            .flatMap { it.arr("ArtistItems").map { a -> a.jsonObject.str("Id") } }
+            .filterNotNull()
+            .groupingBy { it }.eachCount()
+            .entries.sortedByDescending { it.value }.map { it.key }
+            .take(3)
+        val artistObjects = if (favouriteIds.isNotEmpty()) {
+            favouriteIds.mapNotNull { id -> runCatching { get("/Users/${uid()}/Items/$id") }.getOrNull() }
+        } else {
+            artistItems("SortBy=Random&Limit=3")
+        }
+        val artists = artistObjects.mapNotNull { o ->
+            val id = o.str("Id") ?: return@mapNotNull null
+            val name = o.str("Name") ?: return@mapNotNull null
+            TopPick(
+                kind = TopPickKind.FEATURED_ARTIST,
+                title = name,
+                subtitle = if (favouriteIds.isNotEmpty()) "Your most played, shuffled" else "From your library, shuffled",
+                artistName = name,
+                artistBrowseId = ARTIST + id,
+                images = listOfNotNull(imageUrl(id, primaryTag(o))),
+                browseId = ARTIST + id,
+            )
+        }
+        return buildList {
+            for (i in 0 until maxOf(albums.size, artists.size)) {
+                albums.getOrNull(i)?.let { add(it) }
+                artists.getOrNull(i)?.let { add(it) }
+            }
+        }
+    }
+
+    /** Every liked song, for saving them to the device. Falls back to the kept list when offline. */
+    suspend fun likedSongs(): List<Song> = collection(LIKED).second
+
     // ---- explore ---------------------------------------------------------------------------
 
     /** Marks a genre's browse id, so Explore can tell a Jellyfin genre from a YouTube mood. */
@@ -289,11 +380,11 @@ object JellyfinBackend {
         items("IncludeItemTypes=Audio&Filters=IsPlayed&SortBy=DatePlayed&SortOrder=Descending&Limit=50").map(::song)
 
     suspend fun library(): LibraryPage {
-        val liked = items("IncludeItemTypes=Audio&Filters=IsFavorite&SortBy=SortName&Limit=5000").map(::song)
+        val liked = items("IncludeItemTypes=Audio&Filters=IsFavorite&SortBy=SortName&Limit=5000", "liked-sorted").map(::song)
         val tracks = items("IncludeItemTypes=Audio&SortBy=SortName&Limit=10000").map(::song)
         val shelves = buildList {
-            add(HomeShelf("Albums", items("IncludeItemTypes=MusicAlbum&SortBy=SortName&Limit=5000").map { card(browse(it)) }))
-            shelf("Playlists", "IncludeItemTypes=Playlist&MediaTypes=Audio&SortBy=SortName&Limit=200")?.let { add(it) }
+            add(HomeShelf("Albums", items("IncludeItemTypes=MusicAlbum&SortBy=SortName&Limit=5000", "albums").map { card(browse(it)) }))
+            shelf("Playlists", "IncludeItemTypes=Playlist&MediaTypes=Audio&SortBy=SortName&Limit=200", "playlists")?.let { add(it) }
         }
         return LibraryPage(liked, tracks, shelves)
     }
@@ -318,7 +409,11 @@ object JellyfinBackend {
                 check(res.code in 200..204) { "Jellyfin: HTTP ${res.code}" }
             }
         }
+        if (favorite) runCatching { onLiked?.invoke(itemId) }
     }
+
+    /** Called after a song was liked, so the app can save it to the device when auto-download is on. */
+    @Volatile var onLiked: ((String) -> Unit)? = null
 
     /** Marks a track as played, which is what makes it appear under History and Most played. */
     fun reportPlayed(itemId: String) {
@@ -490,11 +585,29 @@ object JellyfinBackend {
 
     // ---- plumbing --------------------------------------------------------------------------
 
-    private suspend fun shelf(title: String, query: String): HomeShelf? =
-        items(query).takeIf { it.isNotEmpty() }?.let { list -> HomeShelf(title, list.map { card(browse(it)) }) }
+    private suspend fun shelf(title: String, query: String, cacheKey: String? = null): HomeShelf? =
+        items(query, cacheKey).takeIf { it.isNotEmpty() }?.let { list -> HomeShelf(title, list.map { card(browse(it)) }) }
 
-    private suspend fun items(query: String): List<JsonObject> =
-        get("/Users/${uid()}/Items?Recursive=true&Fields=$FIELDS&$query").arr("Items").map { it.jsonObject }
+    /**
+     * With a [cacheKey] the answer is also kept on the device, and when the server cannot be
+     * reached the last kept answer is returned instead, so the library opens offline.
+     */
+    private suspend fun items(query: String, cacheKey: String? = null): List<JsonObject> {
+        val path = "/Users/${uid()}/Items?Recursive=true&Fields=$FIELDS&$query"
+        if (cacheKey == null) return get(path).arr("Items").map { it.jsonObject }
+        val key = "${uid()}_$cacheKey"
+        return try {
+            val list = get(path).arr("Items").map { it.jsonObject }
+            runCatching { store?.saveCache(key, JsonArray(list).toString()) }
+            list
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (_session.value == null) throw e
+            val kept = runCatching { store?.loadCache(key) }.getOrNull() ?: throw e
+            json.parseToJsonElement(kept).jsonArray.map { it.jsonObject }
+        }
+    }
 
     private suspend fun artistItems(query: String): List<JsonObject> =
         get("/Artists/AlbumArtists?userId=${uid()}&Fields=$FIELDS&$query").arr("Items").map { it.jsonObject }

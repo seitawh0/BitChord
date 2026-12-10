@@ -202,6 +202,42 @@ fun SourcesScreen(
     ) {
         SettingsPageTitle(stringResource(R.string.source))
 
+        // JellyChord: Jellyfin is the catalogue; YouTube Music can be switched on next to it.
+        val jellyfinSession by com.music.bitchord.data.jellyfin.JellyfinBackend.session.collectAsStateWithLifecycle()
+        val youtubeOn by com.music.bitchord.data.jellyfin.JellyfinBackend.youtubeEnabled.collectAsStateWithLifecycle()
+        if (jellyfinSession != null) {
+            SettingsGroup(
+                header = "Catalogue",
+                footer = "With YouTube Music off, Home, Explore, Search and Library come only from Jellyfin. " +
+                    "Jellyfin songs play and download either way.",
+            ) {
+                SettingsRow(
+                    icon = SfIcons.Dns,
+                    title = "Jellyfin",
+                    subtitle = jellyfinSession?.server,
+                    trailing = {
+                        Text(
+                            text = stringResource(R.string.always_on),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                )
+                RowDivider()
+                SettingsRow(
+                    icon = SfIcons.Cloud,
+                    title = "YouTube Music",
+                    subtitle = if (youtubeOn) "On: YouTube feeds are used" else "Off",
+                    trailing = {
+                        IosSwitch(
+                            checked = youtubeOn,
+                            onCheckedChange = { com.music.bitchord.data.jellyfin.JellyfinBackend.setYoutubeEnabled(it) },
+                        )
+                    },
+                )
+            }
+        }
+
         SettingsGroup(
             header = stringResource(R.string.sources_order_header),
             footer = buildString {

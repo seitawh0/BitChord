@@ -948,7 +948,25 @@ private fun BitChordApp(
     // JellyChord: with a Jellyfin session the catalogue is the user's own, so no page asks
     // for a Google or YouTube Music sign-in.
     val jellyfinSignedIn by com.music.bitchord.data.jellyfin.JellyfinBackend.session.collectAsStateWithLifecycle()
+    val youtubeOn by com.music.bitchord.data.jellyfin.JellyfinBackend.youtubeEnabled.collectAsStateWithLifecycle()
     val signedIn = youTubeSignedIn || jellyfinSignedIn != null
+    // JellyChord: switching YouTube Music on or off in Sources reloads the feeds.
+    val autoLikedOn by com.music.bitchord.data.jellyfin.JellyfinBackend.autoDownloadLiked.collectAsStateWithLifecycle()
+    val youtubeWas = remember { mutableStateOf(youtubeOn) }
+    LaunchedEffect(youtubeOn) {
+        if (youtubeWas.value != youtubeOn) {
+            youtubeWas.value = youtubeOn
+            viewModel.loadHome()
+            viewModel.loadExplore()
+            viewModel.loadLibrary()
+        }
+    }
+    // JellyChord: with Auto-download Liked on, every liked song is saved to the device.
+    LaunchedEffect(jellyfinSignedIn != null, autoLikedOn) {
+        if (jellyfinSignedIn != null && autoLikedOn) {
+            com.music.bitchord.jellyfin.LikedAutoDownload.syncAll(context)
+        }
+    }
     val incomingJamInvite by JamInviteLink.pending.collectAsStateWithLifecycle()
     var activeJamInviteCode by rememberSaveable { mutableStateOf<String?>(null) }
     var activeJamInviteServer by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1414,7 +1432,7 @@ private fun BitChordApp(
 
     // JellyChord: Radio is not in the bar. The tab itself keeps its index, so everything
     // that refers to a tab by number stays valid; only the bar is told about four of them.
-    val barTabIndices = remember { listOf(TAB_HOME, TAB_EXPLORE, TAB_LIBRARY, TAB_SEARCH) }
+    val barTabIndices = remember { listOf(TAB_HOME, TAB_EXPLORE, TAB_SEARCH, TAB_LIBRARY) }
     val barTabs = remember(tabs) { barTabIndices.map { tabs[it] } }
 
     val scope = rememberCoroutineScope()
@@ -1814,6 +1832,28 @@ private fun BitChordApp(
                 subtitle = pick.artistName.orEmpty(),
                 thumbnailUrl = pick.images.firstOrNull(),
             )
+        } else if (controller != null && !refusedByHost() &&
+            pick.kind == TopPickKind.FEATURED_ARTIST && pick.artistBrowseId != null &&
+            com.music.bitchord.data.jellyfin.JellyfinBackend.isSignedIn
+        ) {
+            // JellyChord: an artist card from Jellyfin shuffles that artist's songs on the server.
+            val request = ++playRequestGeneration
+            val artistId = pick.artistBrowseId!!
+            scope.launch {
+                val songs = runCatching {
+                    com.music.bitchord.data.jellyfin.JellyfinBackend.collection(artistId).second.shuffled()
+                }.getOrNull().orEmpty()
+                if (request != playRequestGeneration) return@launch
+                val activeController = controller ?: return@launch
+                if (songs.isEmpty()) {
+                    Toast.makeText(context, R.string.couldnt_load_tracks, Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                activeController.playSongs(
+                    songs.map { it.copy(playbackSource = label, playbackSourceType = PlaybackSourceType.HOME, playbackSourceId = artistId) },
+                    0,
+                )
+            }
         } else if (controller != null && !refusedByHost()) {
             val request = ++playRequestGeneration
             scope.launch {
@@ -3227,6 +3267,15 @@ private fun BitChordApp(
                                 onOpenSpotify = { navigator.push(AppRoute.Spotify) },
                                 contentPadding = listPadding,
                             )
+                        } else if (pageRoute == AppRoute.Jellyfin) {
+                            com.music.bitchord.ui.screens.JellyfinSettingsScreen(
+                                contentPadding = listPadding,
+                                onRefreshLibrary = {
+                                    viewModel.loadHome()
+                                    viewModel.loadExplore()
+                                    viewModel.loadLibrary()
+                                },
+                            )
                         } else if (pageRoute == AppRoute.Sources) {
                             SourcesScreen(
                                 contentPadding = listPadding,
@@ -3315,6 +3364,7 @@ private fun BitChordApp(
                                 onLyricsSources = { showLyricsSources = true },
                                 onTranslationLanguage = { showTranslationLanguage = true },
                                 onSources = { navigator.push(AppRoute.Sources) },
+                                onJellyfin = { navigator.push(AppRoute.Jellyfin) },
                                 onListenTogether = { navigator.push(AppRoute.ListenTogether) },
                                 onWearOs = { navigator.push(AppRoute.WearOs) },
                                 onSpotifyCanvasAuth = { showSpotifyCanvasAuth = true },
@@ -3610,8 +3660,8 @@ private fun BitChordApp(
                                 topPicksLoading = topPicksLoading,
                                 listenerName = account?.name,
                                 // Neither shelf is drawn without its callback.
-                                onTopPickClick = openTopPick.takeUnless { hideTopPicks || jellyfinSignedIn != null },
-                                onMoodClick = playMood.takeUnless { hideHomeMoods || jellyfinSignedIn != null },
+                                onTopPickClick = openTopPick.takeUnless { hideTopPicks },
+                                onMoodClick = playMood.takeUnless { hideHomeMoods || (jellyfinSignedIn != null && !youtubeOn) },
                                 onMoodsShowAll = { navigator.push(AppRoute.Moods) },
                                 // Nothing on Home is seen while the greeting covers it.
                                 artworkMotion = artworkMotion,
@@ -3807,20 +3857,29 @@ private fun BitChordApp(
                                 showField = false,
                                 // The settings page's own two-state selector, so the
                                 // app has one look for "pick one of these".
-                                sourceSwitcher = {
-                                    SegmentedControl(
-                                        options = listOf(
-                                            stringResource(R.string.search_source_youtube),
-                                            stringResource(R.string.library),
-                                            stringResource(R.string.search_source_addons),
-                                        ),
-                                        selectedIndex = searchSource.ordinal,
-                                        onSelect = { index -> onSearchSourceChange(SearchSource.entries[index]) },
-                                    )
+                                // JellyChord: with Jellyfin signed in there is one catalogue,
+                                // so the YouTube / Library / Addons switcher is not drawn.
+                                sourceSwitcher = if (jellyfinSignedIn != null && !youtubeOn) null else {
+                                    {
+                                        SegmentedControl(
+                                            options = listOf(
+                                                stringResource(R.string.search_source_youtube),
+                                                stringResource(R.string.library),
+                                                stringResource(R.string.search_source_addons),
+                                            ),
+                                            selectedIndex = searchSource.ordinal,
+                                            onSelect = { index -> onSearchSourceChange(SearchSource.entries[index]) },
+                                        )
+                                    }
                                 },
-                                searchingLibrary = searchSource == SearchSource.LIBRARY,
+                                filters = if (jellyfinSignedIn != null && !youtubeOn) {
+                                    SearchFilter.entries.filter { it != SearchFilter.VIDEOS && it != SearchFilter.LIBRARY }
+                                } else {
+                                    SearchFilter.entries
+                                },
+                                searchingLibrary = (jellyfinSignedIn == null || youtubeOn) && searchSource == SearchSource.LIBRARY,
                                 libraryResults = libraryResults,
-                                searchingAddons = searchSource == SearchSource.ADDONS,
+                                searchingAddons = (jellyfinSignedIn == null || youtubeOn) && searchSource == SearchSource.ADDONS,
                                 addonResults = addonResults,
                                 isBlocked = { song ->
                                     val configId = SourceRegistry.parseTrackKey(song.videoId)?.first
@@ -4012,6 +4071,7 @@ private fun BitChordApp(
                         AppRoute.Moods -> stringResource(R.string.find_your_mood)
                         AppRoute.AccountScrobbling -> stringResource(R.string.account_scrobbling)
                         AppRoute.Sources -> stringResource(R.string.sources)
+                        AppRoute.Jellyfin -> "Jellyfin"
                         AppRoute.ListenTogether -> stringResource(R.string.listen_together)
                         AppRoute.WearOs -> stringResource(R.string.wear_os_page_title)
                         AppRoute.DriveBackup -> stringResource(R.string.drive_backup_title)

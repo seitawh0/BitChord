@@ -1929,10 +1929,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         topPicksJob?.cancel()
         val file = File(getApplication<Application>().filesDir, TOP_PICKS_FILE)
         val slot = topPicksSlot()
+        // JellyChord: Jellyfin's picks and a YouTube account's picks never share a stored row.
+        val cacheId = if (com.music.bitchord.data.jellyfin.JellyfinBackend.active) "jellyfin" else identity
         topPicksJob = viewModelScope.launch {
             val stored = withContext(Dispatchers.IO) {
                 runCatching { file.takeIf { it.exists() }?.readText() }.getOrNull()?.let(TopPicks::decode)
-            }?.takeIf { it.listener == identity && it.picks.isNotEmpty() }
+            }?.takeIf { it.listener == cacheId && it.picks.isNotEmpty() }
             stored?.let { AppleArtistPhotos.seed(it.photos) }
             if (stored != null) {
                 _topPicks.value = stored.picks
@@ -1956,7 +1958,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             topPicksSlotShown = slot
             withContext(Dispatchers.IO) {
                 runCatching {
-                    file.writeText(TopPicks.encode(TopPicks.Stored(identity, slot, picks, AppleArtistPhotos.snapshot())))
+                    file.writeText(TopPicks.encode(TopPicks.Stored(cacheId, slot, picks, AppleArtistPhotos.snapshot())))
                 }
             }
         }
@@ -1981,6 +1983,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         "${now.toLocalDate()}T%02d".format(now.hour)
 
     private suspend fun buildTopPicks(): List<TopPick>? {
+        if (com.music.bitchord.data.jellyfin.JellyfinBackend.active) {
+            return try {
+                com.music.bitchord.data.jellyfin.JellyfinBackend.topPicks()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("BitChord", "jellyfin topPicks failed: ${e.message}")
+                null
+            }
+        }
         // Home's first page may already hold the account's mixes; give it a
         // moment to land so the builder reads them off it instead of asking.
         val shelves = withTimeoutOrNull(8_000L) { _home.first { it !is UiState.Loading } }

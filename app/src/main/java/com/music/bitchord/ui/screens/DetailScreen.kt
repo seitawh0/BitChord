@@ -71,6 +71,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -1174,6 +1175,25 @@ private fun ReleaseHeader(
                         },
                         onClick = { onToggleLibrary?.invoke() },
                         haptic = if (library.saved) Haptic.ToggleOff else Haptic.ToggleOn,
+                        size = RELEASE_SIDE_BUTTON,
+                    )
+                } else if (page.browseId == com.music.bitchord.data.jellyfin.JellyfinBackend.LIKED) {
+                    // JellyChord: Liked is a plain Jellyfin playlist; this button keeps it on the device.
+                    val autoLiked by com.music.bitchord.data.jellyfin.JellyfinBackend.autoDownloadLiked
+                        .collectAsStateWithLifecycle()
+                    val likedContext = androidx.compose.ui.platform.LocalContext.current
+                    val likedScope = androidx.compose.runtime.rememberCoroutineScope()
+                    CircleIconButton(
+                        icon = if (autoLiked) BitChordIcons.Check else Icons.Rounded.Download,
+                        contentDescription = if (autoLiked) "Auto-download is on" else "Auto-download liked songs",
+                        onClick = {
+                            val on = !autoLiked
+                            com.music.bitchord.data.jellyfin.JellyfinBackend.setAutoDownloadLiked(on)
+                            if (on) likedScope.launch {
+                                com.music.bitchord.jellyfin.LikedAutoDownload.syncAll(likedContext)
+                            }
+                        },
+                        haptic = if (autoLiked) Haptic.ToggleOff else Haptic.ToggleOn,
                         size = RELEASE_SIDE_BUTTON,
                     )
                 } else {

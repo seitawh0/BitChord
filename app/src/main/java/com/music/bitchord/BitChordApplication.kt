@@ -131,6 +131,18 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
                             val userId = jfPrefs.getString("userId", null) ?: return null
                             return com.music.bitchord.data.jellyfin.JellyfinBackend.Session(server, userId, jfPrefs.getString("userName", "") ?: "", token)
                         }
+                        private val flags = getSharedPreferences("jellychord_flags", android.content.Context.MODE_PRIVATE)
+                        private val cacheDir = java.io.File(filesDir, "jellychord_cache").apply { mkdirs() }
+                        override fun loadFlag(key: String): Boolean = flags.getBoolean(key, false)
+                        override fun saveFlag(key: String, value: Boolean) { flags.edit().putBoolean(key, value).apply() }
+                        private fun cacheFile(key: String) = java.io.File(cacheDir, key.filter { it.isLetterOrDigit() || it == '-' || it == '_' } + ".json")
+                        override fun loadCache(key: String): String? = cacheFile(key).takeIf { it.exists() }?.readText()
+                        override fun saveCache(key: String, text: String) {
+                            val target = cacheFile(key)
+                            val tmp = java.io.File(target.parentFile, target.name + ".tmp")
+                            tmp.writeText(text)
+                            tmp.renameTo(target)
+                        }
                         override fun save(session: com.music.bitchord.data.jellyfin.JellyfinBackend.Session?) {
                             jfPrefs.edit().apply {
                                 if (session == null) clear() else {
@@ -143,6 +155,9 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
                     deviceName = android.os.Build.MODEL ?: "Android",
                     deviceId = "jellychord-" + android.provider.Settings.Secure.getString(contentResolver, android.provider.Settings.Secure.ANDROID_ID),
                 )
+                com.music.bitchord.data.jellyfin.JellyfinBackend.onLiked = { id ->
+                    com.music.bitchord.jellyfin.LikedAutoDownload.onLiked(this, id)
+                }
             }
             AndroidStreamHooks.initInnerTubeX(this)
             // Its own directory: canvas clips are looping video, not audio, and
