@@ -21,7 +21,9 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -134,7 +136,9 @@ fun ActivityScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier)
     val totalSongs = remember(ev) { ev.map { it.a }.toSet().size }
     val totalArtists = remember(ev, meta) { ev.flatMap { e -> meta[e.a]?.let(::artistNames).orEmpty() }.toSet().size }
 
+    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
     LazyColumn(modifier.fillMaxSize(), contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        item { Box(Modifier.height(8.dp)) }
         item {
             LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(Range.entries.size) { i ->
@@ -178,7 +182,7 @@ fun ActivityScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier)
         if (stats.topSongs.isEmpty()) item { Hint("Loading songs…") }
         itemsIndexedRows(stats.topSongs.size) { i ->
             val (s, plays, _) = stats.topSongs[i]
-            RowLine("${i + 1}", s.thumbnailUrl, s.title, s.artist, "$plays plays")
+            RowLine("${i + 1}", s.thumbnailUrl, s.title, s.artist, if (plays == 1) "1 play" else "$plays plays")
         }
         item { SectionTitle("Milestones") }
         item {
@@ -199,6 +203,7 @@ fun ActivityScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier)
             Bars(stats.byHour, labels)
         }
     }
+    }
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedRows(count: Int, content: @Composable (Int) -> Unit) {
@@ -207,7 +212,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedRows(coun
 
 @Composable
 private fun SectionTitle(text: String) =
-    Text(text, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+    Text(text, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground)
 
 @Composable
 private fun Hint(text: String) =
@@ -235,7 +240,7 @@ private fun RowLine(rank: String, image: String?, title: String, subtitle: Strin
             Box(Modifier.size(12.dp))
         }
         Column(Modifier.weight(1f)) {
-            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onBackground)
             if (subtitle != null) Text(
                 subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -250,7 +255,7 @@ private fun Milestone(label: String, value: Double, ladder: List<Int>) {
     val target = ladder.firstOrNull { it > value } ?: ladder.last()
     Column {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, style = MaterialTheme.typography.bodyMedium)
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onBackground)
             Text("${value.toLong()} / $target", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Box(Modifier.height(6.dp))
