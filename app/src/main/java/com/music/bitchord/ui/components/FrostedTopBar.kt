@@ -46,6 +46,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -553,8 +554,23 @@ fun TopBarAccountButton(
                 )
             },
     ) {
+        // JellyChord: the local account's photo always wins over a Google one.
+        val localRev = com.music.bitchord.sync.JellyAndroidSync.photoVersion.intValue
+        val localPhoto = remember(localRev) {
+            if (com.music.bitchord.sync.JellyAndroidSync.hasAccount) com.music.bitchord.sync.JellyAndroidSync.photo() else null
+        }
         val photo = account?.thumbnailUrl
-        if (photo != null) {
+        if (localPhoto != null) {
+            androidx.compose.foundation.Image(
+                bitmap = localPhoto.asImageBitmap(),
+                contentDescription = stringResource(R.string.switch_account),
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(AVATAR_SIZE)
+                    .clip(CircleShape)
+                    .thumbnailBorder(CircleShape),
+            )
+        } else if (photo != null) {
             AsyncImage(
                 model = photo,
                 contentDescription = stringResource(R.string.switch_account),

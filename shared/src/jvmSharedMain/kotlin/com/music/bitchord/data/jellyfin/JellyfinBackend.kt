@@ -669,6 +669,7 @@ object JellyfinBackend {
         val id = o.str("Id").orEmpty()
         val artists = o.arr("ArtistItems").map { it.jsonObject }
             .mapNotNull { a -> a.str("Name")?.let { ArtistRef(it, a.str("Id")?.let { aid -> ARTIST + aid }) } }
+            .flatMap(::splitCredit)
         val albumId = o.str("AlbumId")
         val thumb = imageUrl(id, primaryTag(o)) ?: imageUrl(albumId, o.str("AlbumPrimaryImageTag"))
         val seconds = o.str("RunTimeTicks")?.toLongOrNull()?.div(10_000_000)
@@ -684,6 +685,19 @@ object JellyfinBackend {
             albumName = o.str("Album"),
         )
     }
+
+    /**
+     * A tag like "Kanye West, Ty Dolla $ign" is one artist to Jellyfin but two people. Split it so each
+     * name opens its own page (the page id is looked up by name when the id is null). Names that
+     * start with "The " after a comma ("Tyler, The Creator") are left whole.
+     */
+    private fun splitCredit(a: ArtistRef): List<ArtistRef> {
+        val parts = a.name.split(CREDIT_SPLIT).map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.size < 2 || parts.drop(1).any { it.startsWith("The ", ignoreCase = true) }) return listOf(a)
+        return parts.map { ArtistRef(it, null) }
+    }
+
+    private val CREDIT_SPLIT = Regex("""\s*(?:,|&|;|\bfeat\.?|\bft\.?)\s+""", RegexOption.IGNORE_CASE)
 
     private fun songCard(o: JsonObject): ShelfItem {
         val s = song(o)

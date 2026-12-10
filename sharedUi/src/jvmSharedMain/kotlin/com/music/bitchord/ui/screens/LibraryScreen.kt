@@ -578,6 +578,7 @@ private fun LazyListScope.jellyfinLibrary(
             LibraryLink(ShelfItem("Albums", "${albums.size}", null, videoId = null, browseId = "jf:albums"), BitChordIcons.Library),
             LibraryLink(ShelfItem("Tracks", "", null, videoId = null, browseId = JellyfinBackend.TRACKS), BitChordIcons.MusicNote),
             LibraryLink(ShelfItem("Downloads", "", null, videoId = null, browseId = "local:downloads"), BitChordIcons.Download),
+            LibraryLink(ShelfItem("Local music", "", null, videoId = null, browseId = "local:all"), BitChordIcons.MusicNote),
         )
         LibraryLinkList(
             links = rows,
