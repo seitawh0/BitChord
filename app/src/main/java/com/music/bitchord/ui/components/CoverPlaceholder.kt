@@ -37,9 +37,9 @@ fun CoverPlaceholder(
             // JellyChord: a richer three-stop gradient, tinted with the theme's accent colours.
             Brush.linearGradient(
                 listOf(
-                    lerp(base, MaterialTheme.colorScheme.primary, 0.55f),
-                    lerp(base, MaterialTheme.colorScheme.tertiary, 0.38f),
-                    lerp(base, MaterialTheme.colorScheme.secondary, 0.12f),
+                    lerp(base, MaterialTheme.colorScheme.primary, 0.95f),
+                    lerp(base, MaterialTheme.colorScheme.tertiary, 0.85f),
+                    lerp(base, Color(0xFFFF4D8D), 0.75f),
                 ),
             ),
         ),
@@ -48,7 +48,7 @@ fun CoverPlaceholder(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = Color.White.copy(alpha = 0.85f),
+            tint = Color.White,
             modifier = Modifier.fillMaxSize(iconFraction),
         )
     }

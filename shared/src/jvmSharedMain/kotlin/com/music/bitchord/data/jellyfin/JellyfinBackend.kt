@@ -68,6 +68,7 @@ object JellyfinBackend {
     /** The two library pages that are not an item on the server. They look like playlist ids so the app opens them as playlists. */
     const val LIKED = "VLjf-liked"
     const val TRACKS = "VLjf-tracks"
+    const val ACTIVITY = "VLjf-activity"
     private const val FIELDS = "PrimaryImageAspectRatio,ProductionYear,DateCreated"
     private val ITEM_ID = Regex("[0-9a-fA-F]{32}")
 
@@ -209,6 +210,10 @@ object JellyfinBackend {
         if (browseId == LIKED) {
             return null to items("IncludeItemTypes=Audio&Filters=IsFavorite&SortBy=DateCreated&SortOrder=Descending&Limit=5000", "liked").map(::song)
         }
+        if (browseId == ACTIVITY) {
+            // JellyChord: what was played lately, newest first.
+            return null to items("IncludeItemTypes=Audio&Filters=IsPlayed&SortBy=DatePlayed&SortOrder=Descending&Limit=200").map(::song)
+        }
         if (browseId == TRACKS) {
             return null to items("IncludeItemTypes=Audio&SortBy=SortName&Limit=10000").map(::song)
         }
@@ -325,13 +330,18 @@ object JellyfinBackend {
         val artists = artistObjects.mapNotNull { o ->
             val id = o.str("Id") ?: return@mapNotNull null
             val name = o.str("Name") ?: return@mapNotNull null
+            // JellyChord: many artists have no photo on the server; fall back to one of their album covers.
+            val photo = imageUrl(id, primaryTag(o)) ?: runCatching {
+                items("IncludeItemTypes=MusicAlbum&ArtistIds=$id&Limit=1").firstOrNull()
+                    ?.let { a -> imageUrl(a.str("Id"), primaryTag(a)) }
+            }.getOrNull()
             TopPick(
                 kind = TopPickKind.FEATURED_ARTIST,
                 title = name,
                 subtitle = if (favouriteIds.isNotEmpty()) "Your most played, shuffled" else "From your library, shuffled",
                 artistName = name,
                 artistBrowseId = ARTIST + id,
-                images = listOfNotNull(imageUrl(id, primaryTag(o))),
+                images = listOfNotNull(photo),
                 browseId = ARTIST + id,
             )
         }
