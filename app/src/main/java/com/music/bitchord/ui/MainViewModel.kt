@@ -725,7 +725,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * registered, and people tap again.
      */
     fun setLike(videoId: String, status: LikeStatus) {
-        if (!requireSignIn()) return
+        if (!canRate()) return
         val previous = likeStatusOf(videoId)
         if (previous == status) return
         LikeState.set(videoId, status)
@@ -739,7 +739,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     // demoting it — see [forgetFromLibrary].
                     val unliked = previous == LikeStatus.LIKE &&
                         status == LikeStatus.INDIFFERENT
-                    if (unliked) forgetFromLibrary(videoId)
+                    if (unliked && !com.music.bitchord.data.jellyfin.JellyfinBackend.owns(videoId)) forgetFromLibrary(videoId)
                 },
                 onFailure = {
                     LikeState.set(videoId, previous)
@@ -812,7 +812,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** As [toggleLike], for the thumb-down. */
     fun toggleDislike(videoId: String): LikeStatus? {
-        if (!requireSignIn()) return null
+        if (!canRate()) return null
         val previous = likeStatusOf(videoId)
         setLike(
             videoId,
@@ -1564,6 +1564,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * between the menu opening and the tap.
      */
     private fun requireSignIn(): Boolean = _signedIn.value
+
+    /** A Jellyfin session can rate its own songs without a Google account. */
+    private fun canRate(): Boolean = _signedIn.value || com.music.bitchord.data.jellyfin.JellyfinBackend.isSignedIn
 
     /**
      * Whether the library needs re-fetching. Set by every write above and

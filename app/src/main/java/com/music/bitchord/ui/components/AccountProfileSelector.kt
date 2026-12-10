@@ -32,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -65,7 +66,13 @@ fun AccountProfileSelector(
     onOpenSettings: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenLocalAccount: () -> Unit = {},
 ) {
+    val localRev = com.music.bitchord.sync.JellyAndroidSync.rev.intValue
+    val localPhotoRev = com.music.bitchord.sync.JellyAndroidSync.photoVersion.intValue
+    val hasLocal = remember(localRev) { com.music.bitchord.sync.JellyAndroidSync.hasAccount }
+    val localName = remember(localRev) { com.music.bitchord.sync.JellyAndroidSync.name }
+    val localPhoto = remember(localPhotoRev) { com.music.bitchord.sync.JellyAndroidSync.photo() }
     var managing by remember { mutableStateOf(false) }
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     val shape = MaterialTheme.shapes.extraLarge
@@ -125,6 +132,30 @@ fun AccountProfileSelector(
                 item { Text(stringResource(R.string.switch_account), style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(20.dp, 18.dp, 20.dp, 8.dp)) }
+                if (hasLocal) {
+                    item {
+                        Text("Local account", style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(20.dp, 12.dp, 20.dp, 4.dp))
+                    }
+                    item {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                            .clickable(role = Role.Button) { onOpenLocalAccount(); onDismiss() }
+                            .padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (localPhoto != null) androidx.compose.foundation.Image(
+                                localPhoto.asImageBitmap(), null,
+                                Modifier.size(38.dp).clip(MaterialTheme.shapes.extraLarge),
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                            else Icon(SfIcons.AccountPlaceholder, null, Modifier.size(38.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(localName.ifBlank { "Local account" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("Synced between your devices", style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
                 accounts.forEach { account ->
                 item {
                     Text(account.email.ifBlank { account.name.ifBlank { stringResource(R.string.accounts) } },

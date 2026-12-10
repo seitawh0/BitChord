@@ -177,7 +177,5 @@ fun JellyfinSettingsScreen(
                 },
             )
         }
-
-        com.music.bitchord.sync.JellyLocalAccountCard()
     }
 }

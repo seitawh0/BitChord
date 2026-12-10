@@ -4398,8 +4398,8 @@ private fun BitChordApp(
                             if (!isReleaseDetail) TopBarAccountButton(
                                 account = account,
                                 onClick = {
-                                    if (signedIn) {
-                                        viewModel.loadChannels()
+                                    if (signedIn || com.music.bitchord.sync.JellyAndroidSync.hasAccount) {
+                                        if (viewModel.signedIn.value) viewModel.loadChannels()
                                         showAccountSelector = true
                                     } else navigator.push(AppRoute.Settings)
                                 },
@@ -5955,6 +5955,7 @@ private fun BitChordApp(
                     showAccountSelector = false
                     navigator.push(AppRoute.Settings)
                 },
+                onOpenLocalAccount = { navigator.push(AppRoute.AccountScrobbling) },
                 onDismiss = { showAccountSelector = false },
             )
         }

@@ -49,10 +49,24 @@ object JellyAndroidSync {
     private fun prefs() = ctx!!.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     var token: String?
         get() = prefs().getString("token", null)
-        set(v) { prefs().edit().putString("token", v?.trim()?.ifEmpty { null }).apply() }
+        set(v) { prefs().edit().putString("token", v?.trim()?.ifEmpty { null }).apply(); rev.intValue++ }
     var name: String
         get() = prefs().getString("name", "") ?: ""
-        set(v) { prefs().edit().putString("name", v.trim()).apply(); JellySync.profileName(v.trim()) }
+        set(v) { prefs().edit().putString("name", v.trim()).apply(); JellySync.profileName(v.trim()); rev.intValue++ }
+
+    /** Bumped on any change of token, name or sync status, so the UI redraws. */
+    val rev = mutableIntStateOf(0)
+
+    val hasAccount: Boolean get() = ctx != null && !token.isNullOrBlank()
+
+    /** Forgets the local account on this device (the data on the server stays). */
+    fun clear() {
+        prefs().edit().clear().apply()
+        runCatching { photoFile().delete() }
+        photoVersion.intValue++
+        status = "Not synced yet"
+        rev.intValue++
+    }
 
     /** Bumped when the profile photo changes, so the card redraws. */
     val photoVersion = mutableIntStateOf(0)
@@ -103,14 +117,14 @@ object JellyAndroidSync {
      * (server, userId, token) or null when signed out.
      */
     @Synchronized
-    fun start(context: Context, version: String = "0.0.8.1", session: () -> JellySync.Session?) {
+    fun start(context: Context, version: String = "0.0.8.2", session: () -> JellySync.Session?) {
         if (started) return
         started = true
         ctx = context.applicationContext
         JellySync.init(
             dir = File(ctx!!.filesDir, "jellysync"), deviceName = Build.MODEL ?: "Android", appVersion = version,
             token = { token }, session = session,
-            onProfileName = { prefs().edit().putString("name", it).apply() },
+            onProfileName = { prefs().edit().putString("name", it).apply(); rev.intValue++ },
         )
         OfflinePlaylists.likeListener = { song, liked ->
             if (!applying) JellySync.localLike(JellySync.likeKey(song.title, song.artist), liked)
@@ -127,6 +141,7 @@ object JellyAndroidSync {
     fun syncNow() {
         val r = JellySync.sync()
         status = if (r.ok) "Synced" + if (r.newEvents > 0) " (+${r.newEvents})" else "" else r.message
+        rev.intValue++
     }
 
     /** Hook for PlaybackTracker: a track became audible. */
