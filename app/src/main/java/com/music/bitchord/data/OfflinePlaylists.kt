@@ -92,6 +92,9 @@ object OfflinePlaylists {
         return _playlists.value.firstOrNull { it.id == id }
     }
 
+    /** Told about every like/unlike made by the user (used by device sync). */
+    @Volatile var likeListener: ((Song, Boolean) -> Unit)? = null
+
     fun isLiked(song: Song): Boolean = song.localUri?.let { it in _liked.value } == true
 
     /** Likes or unlikes a device file; returns whether it is liked now. */
@@ -106,6 +109,7 @@ object OfflinePlaylists {
                 playlist.copy(songs = if (nowLiked) listOf(song.stored()) + rest else rest)
             }
         }
+        likeListener?.invoke(song, nowLiked)
         return nowLiked
     }
 
@@ -144,6 +148,7 @@ object OfflinePlaylists {
                 playlist.copy(songs = if (playlist.isLiked) fresh + playlist.songs else playlist.songs + fresh)
             }
         }
+        if (LIKED_ID in ids) incoming.forEach { likeListener?.invoke(it, true) }
         return AddResult(added, alreadyThere)
     }
 

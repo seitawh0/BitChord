@@ -272,6 +272,11 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         // The public "apps open right now" count; see Presence.
         com.music.bitchord.data.presence.AndroidPresence.install(this)
         backgroundInit.join()
+        com.music.bitchord.sync.JellyAndroidSync.start(this) {
+            com.music.bitchord.data.jellyfin.JellyfinBackend.session.value?.let {
+                com.music.bitchord.data.sync.JellySync.Session(it.server, it.userId, it.token)
+            }
+        }
         // Offline packages no record points at are reclaimed away from the
         // startup path: a save interrupted by process death, or a re-download
         // whose directory moved, leaves the whole package — segments, lyrics

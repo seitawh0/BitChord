@@ -1026,6 +1026,9 @@ class PlaybackService : MediaLibraryService() {
                 consecutiveErrorSkips = 0
             }
             if (isPlaying) registerCurrentPlay()
+            // Device sync: a listened span runs from audible to pause/stop.
+            if (isPlaying) exoPlayer.currentMediaItem?.mediaId?.let { com.music.bitchord.sync.JellyAndroidSync.played(it) }
+            else com.music.bitchord.sync.JellyAndroidSync.stopped(exoPlayer.duration.takeIf { it > 0 })
             // Nothing to read ahead for while paused, and a pause is often
             // the last thing that happens before the process goes idle.
             if (isPlaying) prefetchAround(exoPlayer) else cancelPrefetch()
