@@ -92,6 +92,13 @@ object JellyfinBackend {
     /** Whether YouTube Music is switched on next to Jellyfin. Off by default: Jellyfin is the only catalogue. */
     val youtubeEnabled: StateFlow<Boolean> = _youtubeEnabled
 
+    private val _searchScope = MutableStateFlow(0)
+    /** Search scope when YouTube Music is on: 0 = All, 1 = YouTube only, 2 = Jellyfin only. */
+    val searchScope: StateFlow<Int> = _searchScope
+    fun setSearchScope(scope: Int) { _searchScope.value = scope }
+    /** Search answers from Jellyfin alone: YouTube is off, or the scope is set to Jellyfin. */
+    val jfSearchOnly: Boolean get() = jfOnly || (isSignedIn && _searchScope.value == 2)
+
     private val _autoDownloadLiked = MutableStateFlow(false)
     /** Whether every liked song is saved to the device as it is liked. */
     val autoDownloadLiked: StateFlow<Boolean> = _autoDownloadLiked

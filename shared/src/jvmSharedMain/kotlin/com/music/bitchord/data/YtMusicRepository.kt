@@ -352,18 +352,22 @@ object YtMusicRepository {
      */
     suspend fun searchPage(query: String, filter: SearchFilter, anonymous: Boolean = true): Result<SearchPage> =
         call("search:${filter.name}") {
-        if (JellyfinBackend.jfOnly) return@call SearchPage(JellyfinBackend.search(query, filter), null)
+        if (JellyfinBackend.jfSearchOnly) return@call SearchPage(JellyfinBackend.search(query, filter), null)
+            // "All": the Jellyfin rows lead, YouTube Music's follow.
+            val jfRows = if (JellyfinBackend.isSignedIn && JellyfinBackend.searchScope.value == 0) {
+                runCatching { JellyfinBackend.search(query, filter) }.getOrDefault(emptyList())
+            } else emptyList()
             InnertubeParser.parseSearchPage(
                 Innertube.search(query, filter.params, anonymous),
                 includeVideos = filter == SearchFilter.VIDEOS,
             ).let { page ->
-                SearchPage(page.rows.distinctBy { it.identityKey() }, page.continuation)
+                SearchPage((jfRows + page.rows).distinctBy { it.identityKey() }, page.continuation)
             }
         }
 
     /** Fetches the next page of a search only when the result list needs it. */
     suspend fun searchContinuation(token: String, filter: SearchFilter): Result<SearchPage> = call("search:continuation") {
-        if (JellyfinBackend.jfOnly) return@call SearchPage(emptyList(), null)
+        if (JellyfinBackend.jfSearchOnly) return@call SearchPage(emptyList(), null)
         InnertubeParser.parseSearchPage(
             Innertube.searchContinuation(token),
             includeVideos = filter == SearchFilter.VIDEOS,
@@ -392,7 +396,7 @@ object YtMusicRepository {
      */
     suspend fun searchSuggestions(input: String): Result<List<String>> =
         call("suggest") {
-        if (JellyfinBackend.jfOnly) return@call emptyList<String>()
+        if (JellyfinBackend.jfSearchOnly) return@call emptyList<String>()
             InnertubeParser.parseSearchSuggestions(Innertube.searchSuggestions(input))
         }
 
@@ -414,7 +418,7 @@ object YtMusicRepository {
      */
     suspend fun searchTypeahead(input: String): Result<SearchPage> =
         call("typeahead:$input") {
-        if (JellyfinBackend.jfOnly) return@call SearchPage(if (input.isBlank()) emptyList() else JellyfinBackend.search(input.trim(), SearchFilter.ALL).take(8), null)
+        if (JellyfinBackend.jfSearchOnly) return@call SearchPage(if (input.isBlank()) emptyList() else JellyfinBackend.search(input.trim(), SearchFilter.ALL).take(8), null)
             val cards = InnertubeParser.parseSearchSuggestionEntities(Innertube.searchSuggestions(input))
                 .distinctBy { it.identityKey() }
             if (cards.isNotEmpty()) return@call SearchPage(cards, continuation = null)

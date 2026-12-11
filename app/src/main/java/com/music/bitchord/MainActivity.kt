@@ -3865,7 +3865,19 @@ private fun BitChordApp(
                                 // app has one look for "pick one of these".
                                 // JellyChord: with Jellyfin signed in there is one catalogue,
                                 // so the YouTube / Library / Addons switcher is not drawn.
-                                sourceSwitcher = if (jellyfinSignedIn != null && !youtubeOn) null else {
+                                sourceSwitcher = if (jellyfinSignedIn != null && !youtubeOn) null else if (jellyfinSignedIn != null) {
+                                    {
+                                        val scope by com.music.bitchord.data.jellyfin.JellyfinBackend.searchScope.collectAsStateWithLifecycle()
+                                        SegmentedControl(
+                                            options = listOf("All", "YouTube", "Jellyfin"),
+                                            selectedIndex = scope,
+                                            onSelect = { index ->
+                                                com.music.bitchord.data.jellyfin.JellyfinBackend.setSearchScope(index)
+                                                viewModel.submitSearch()
+                                            },
+                                        )
+                                    }
+                                } else {
                                     {
                                         SegmentedControl(
                                             options = listOf(
