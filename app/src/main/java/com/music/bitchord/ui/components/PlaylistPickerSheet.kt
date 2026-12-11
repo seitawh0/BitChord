@@ -453,13 +453,6 @@ private fun NewPlaylistForm(
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onBackground,
                     )
-                    Text(
-                        text = stringResource(
-                            if (offline) R.string.saved_on_this_device else R.string.saved_to_youtube_music_account,
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             },
         )
@@ -514,25 +507,6 @@ private fun NewPlaylistForm(
             }
         }
 
-        // A playlist on the device is seen by whoever holds the device.
-        if (!offline) {
-            SheetHeading(stringResource(R.string.who_can_see_it).uppercase(Locale.getDefault()))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 22.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                PlaylistPrivacy.entries.forEach { option ->
-                    PrivacyPill(
-                        icon = option.icon,
-                        label = option.label,
-                        selected = option == privacy,
-                        onClick = { privacy = option },
-                    )
-                }
-            }
-        }
 
     }
 }

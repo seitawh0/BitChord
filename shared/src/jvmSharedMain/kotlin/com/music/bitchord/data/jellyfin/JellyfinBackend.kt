@@ -394,11 +394,21 @@ object JellyfinBackend {
         items("IncludeItemTypes=Audio&Filters=IsPlayed&SortBy=DatePlayed&SortOrder=Descending&Limit=50").map(::song)
 
     suspend fun library(): LibraryPage {
-        val liked = items("IncludeItemTypes=Audio&Filters=IsFavorite&SortBy=SortName&Limit=5000", "liked-sorted").map(::song)
-        val tracks = items("IncludeItemTypes=Audio&SortBy=SortName&Limit=10000").map(::song)
+        // Each part loads on its own: one slow or failing request (the 10 000-track list
+        // above all) must not leave Albums and Playlists empty.
+        suspend fun <T> part(default: T, block: suspend () -> T): T = try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            default
+        }
+        val albumItems = items("IncludeItemTypes=MusicAlbum&SortBy=SortName&Limit=5000", "albums")
+        val liked = part(emptyList()) { items("IncludeItemTypes=Audio&Filters=IsFavorite&SortBy=SortName&Limit=5000", "liked-sorted").map(::song) }
+        val tracks = part(emptyList()) { items("IncludeItemTypes=Audio&SortBy=SortName&Limit=10000", "tracks").map(::song) }
         val shelves = buildList {
-            add(HomeShelf("Albums", items("IncludeItemTypes=MusicAlbum&SortBy=SortName&Limit=5000", "albums").map { card(browse(it)) }))
-            shelf("Playlists", "IncludeItemTypes=Playlist&MediaTypes=Audio&SortBy=SortName&Limit=200", "playlists")?.let { add(it) }
+            add(HomeShelf("Albums", albumItems.map { card(browse(it)) }))
+            part<HomeShelf?>(null) { shelf("Playlists", "IncludeItemTypes=Playlist&MediaTypes=Audio&SortBy=SortName&Limit=200", "playlists") }?.let { add(it) }
         }
         return LibraryPage(liked, tracks, shelves)
     }
