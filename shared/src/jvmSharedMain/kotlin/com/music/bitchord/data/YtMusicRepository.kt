@@ -695,6 +695,16 @@ object YtMusicRepository {
      * Asking for `Mate` can land on either of two artists of that name, which
      * is the honest answer to an ambiguous question rather than a wrong one.
      */
+    /** An artist's picture from YouTube Music, whatever the active catalogue is. Null when nothing matches. */
+    suspend fun artistPhoto(name: String): String? = runCatching {
+        if (normalizedArtistName(name).isEmpty()) return@runCatching null
+        InnertubeParser.parseSearchPage(Innertube.search(name, SearchFilter.ARTISTS.params)).rows
+            .filterIsInstance<SearchResult.Browse>()
+            .map { it.item }
+            .firstOrNull { it.type == BrowseType.ARTIST && isExactArtistMatch(it.title, name) }
+            ?.thumbnailUrl
+    }.getOrNull()
+
     suspend fun findArtistPageId(name: String): Result<String?> = call("artistByName:$name") {
         if (JellyfinBackend.jfOnly) return@call JellyfinBackend.findArtistId(name)
         if (normalizedArtistName(name).isEmpty()) return@call null

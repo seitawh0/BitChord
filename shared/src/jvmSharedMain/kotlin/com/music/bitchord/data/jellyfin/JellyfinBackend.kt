@@ -407,6 +407,22 @@ object JellyfinBackend {
         get("/Items/$itemId/InstantMix?userId=${uid()}&Limit=50&Fields=$FIELDS")
             .arr("Items").map { song(it.jsonObject) }
 
+    /** What the Activity screen needs to know about a played track. */
+    data class StatMeta(val id: String, val title: String, val artist: String, val artists: List<String>, val thumb: String?, val genres: List<String>)
+
+    suspend fun statsMeta(ids: List<String>): List<StatMeta> =
+        ids.filter(::owns).chunked(60).flatMap { c ->
+            get("/Users/${uid()}/Items?Recursive=true&Fields=$FIELDS,Genres&Ids=${c.joinToString(",")}").arr("Items").map { it.jsonObject }.map { o ->
+                val s = song(o)
+                StatMeta(
+                    s.videoId, s.title, s.artist,
+                    s.artists.map { it.name }.ifEmpty { listOf(s.artist) }.filter { it.isNotBlank() },
+                    s.thumbnailUrl,
+                    (o["Genres"] as? JsonArray)?.map { it.jsonPrimitive.content }.orEmpty(),
+                )
+            }
+        }
+
     suspend fun songsByIds(ids: List<String>): List<Song> =
         ids.filter(::owns).chunked(60).flatMap { c -> items("Ids=${c.joinToString(",")}").map(::song) }
 
