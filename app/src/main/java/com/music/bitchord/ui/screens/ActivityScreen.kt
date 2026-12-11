@@ -46,13 +46,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.music.bitchord.data.YtMusicRepository
+import com.music.bitchord.data.model.ArtistRef
+import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.jellyfin.JellyfinBackend
 import com.music.bitchord.data.sync.JellySync
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -84,6 +90,7 @@ private class Cache(ctx: Context) {
     private val file = File(ctx.filesDir, "activity-cache.json")
     val meta = HashMap<String, Meta>()
     val photos = HashMap<String, String>()
+    val genres = HashMap<String, List<String>>()
 
     init {
         runCatching {
@@ -95,6 +102,7 @@ private class Cache(ctx: Context) {
                 }
             }
             o.optJSONObject("photos")?.let { p -> p.keys().forEach { photos[it] = p.getString(it) } }
+            o.optJSONObject("genres")?.let { g -> g.keys().forEach { k -> genres[k] = g.getJSONArray(k).strs() } }
         }
     }
 
@@ -104,13 +112,14 @@ private class Cache(ctx: Context) {
             m.put(k, JSONObject().put("t", v.title).put("a", v.artist).put("as", JSONArray(v.artists)).put("th", v.thumb ?: "").put("g", JSONArray(v.genres)))
         }
         val p = JSONObject(); photos.forEach { (k, v) -> p.put(k, v) }
-        file.writeText(JSONObject().put("meta", m).put("photos", p).toString())
+        val g = JSONObject(); genres.forEach { (k, v) -> g.put(k, JSONArray(v)) }
+        file.writeText(JSONObject().put("meta", m).put("photos", p).put("genres", g).toString())
     }
 
     private fun JSONArray.strs() = (0 until length()).map { getString(it) }
 }
 
-private fun compute(events: List<JellySync.Ev>, meta: Map<String, Meta>, range: Range, zone: ZoneId): Stats {
+private fun compute(events: List<JellySync.Ev>, meta: Map<String, Meta>, artistGenres: Map<String, List<String>>, range: Range, zone: ZoneId): Stats {
     val now = System.currentTimeMillis()
     val from = range.days?.let { now - it * 86_400_000L } ?: 0L
     val inRange = events.filter { it.t >= from }
@@ -135,7 +144,8 @@ private fun compute(events: List<JellySync.Ev>, meta: Map<String, Meta>, range: 
         perSong.merge(e.a, 1 to e.n) { a, b -> (a.first + b.first) to (a.second + b.second) }
         meta[e.a]?.let { m ->
             m.artists.forEach { perArtist.merge(it, 1 to e.n) { a, b -> (a.first + b.first) to (a.second + b.second) } }
-            m.genres.forEach { perGenre.merge(it, e.n, Long::plus) }
+            (m.artists.firstOrNull()?.let { artistGenres[it] }?.takeIf { it.isNotEmpty() } ?: m.genres)
+                .forEach { perGenre.merge(it, e.n, Long::plus) }
         }
     }
     return Stats(
@@ -149,21 +159,41 @@ private fun compute(events: List<JellySync.Ev>, meta: Map<String, Meta>, range: 
         topSongs = perSong.entries.sortedByDescending { it.value.first }
             .mapNotNull { (id, v) -> meta[id]?.let { Triple(it, v.first, v.second / 3_600_000.0) } }.take(10),
         byWeekday = wd,
-        genres = perGenre.entries.sortedByDescending { it.value }.take(8).map { it.key to it.value / 3_600_000.0 },
+        genres = perGenre.entries.sortedByDescending { it.value }.take(10).map { it.key to it.value / 3_600_000.0 },
     )
 }
+
+/** Genre tags for an artist from MusicBrainz (YouTube Music exposes no genres). Null on network error, empty if unknown. */
+private fun fetchArtistGenres(name: String): List<String>? = runCatching {
+    val q = URLEncoder.encode("artist:\"$name\"", "UTF-8")
+    val c = URL("https://musicbrainz.org/ws/2/artist/?query=$q&fmt=json&limit=1").openConnection() as HttpURLConnection
+    c.setRequestProperty("User-Agent", "JellyChord/0.0.9 (personal music app)")
+    c.connectTimeout = 8000; c.readTimeout = 8000
+    val arr = JSONObject(c.inputStream.bufferedReader().readText()).getJSONArray("artists")
+    if (arr.length() == 0 || arr.getJSONObject(0).optInt("score") < 90) return@runCatching emptyList<String>()
+    val tags = arr.getJSONObject(0).optJSONArray("tags") ?: return@runCatching emptyList<String>()
+    (0 until tags.length()).map { tags.getJSONObject(it) }
+        .sortedByDescending { it.optInt("count") }.take(2)
+        .map { t -> t.getString("name").split(" ", "-").joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } } }
+}.getOrNull()
 
 private fun hoursText(h: Double): String = if (h < 1) "${(h * 60).toInt()} min" else "%.1f h".format(h)
 private fun playsText(n: Int) = if (n == 1) "1 play" else "$n plays"
 
 @Composable
-fun ActivityScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier) {
+fun ActivityScreen(
+    contentPadding: PaddingValues,
+    onPlaySongs: (List<Song>, Int) -> Unit = { _, _ -> },
+    onOpenArtist: (String) -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
     val ctx = LocalContext.current
     val cache = remember { Cache(ctx) }
     var range by remember { mutableStateOf(Range.ALL) }
     var events by remember { mutableStateOf<List<JellySync.Ev>?>(null) }
     var meta by remember { mutableStateOf<Map<String, Meta>>(cache.meta.toMap()) }
     var photos by remember { mutableStateOf<Map<String, String>>(cache.photos.toMap()) }
+    var artistGenres by remember { mutableStateOf<Map<String, List<String>>>(cache.genres.toMap()) }
     val zone = remember { ZoneId.systemDefault() }
 
     suspend fun loadEvents() = withContext(Dispatchers.IO) { runCatching { JellySync.playEvents() }.getOrDefault(emptyList()) }
@@ -189,7 +219,7 @@ fun ActivityScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier)
         Box(modifier.fillMaxSize().padding(contentPadding), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         return
     }
-    val stats = remember(ev, meta, range) { compute(ev, meta, range, zone) }
+    val stats = remember(ev, meta, artistGenres, range) { compute(ev, meta, artistGenres, range, zone) }
 
     // Artist pictures from YouTube Music, fetched once per name and kept.
     LaunchedEffect(stats.topArtists.map { it.first }) {
@@ -199,6 +229,20 @@ fun ActivityScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier)
             val url = withContext(Dispatchers.IO) { YtMusicRepository.artistPhoto(name) } ?: continue
             cache.photos[name] = url; changed = true
             photos = cache.photos.toMap()
+        }
+        if (changed) withContext(Dispatchers.IO) { cache.save() }
+    }
+
+    // Genres per artist, filled in slowly (MusicBrainz allows one request a second) and kept.
+    LaunchedEffect(ev, meta) {
+        val plays = HashMap<String, Int>()
+        ev.forEach { e -> meta[e.a]?.artists?.firstOrNull()?.let { plays.merge(it, 1, Int::plus) } }
+        val todo = plays.entries.sortedByDescending { it.value }.map { it.key }.filter { it !in cache.genres }.take(40)
+        var changed = false
+        for (name in todo) {
+            val g = withContext(Dispatchers.IO) { fetchArtistGenres(name) }
+            if (g != null) { cache.genres[name] = g; changed = true; artistGenres = cache.genres.toMap() }
+            delay(1100)
         }
         if (changed) withContext(Dispatchers.IO) { cache.save() }
     }
@@ -262,8 +306,11 @@ fun ActivityScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier)
             }
             item { SectionTitle("Genres") }
             item {
-                if (stats.genres.isEmpty()) Hint("Genres appear once track details are loaded from the server.")
-                else GenreBars(stats.genres)
+                if (stats.genres.isEmpty()) Hint("Genres are being looked up, this takes a minute the first time.")
+                else Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val sum = stats.genres.sumOf { it.second }.coerceAtLeast(0.0001)
+                    stats.genres.forEach { (name, h) -> GenreRow(name, h, sum) }
+                }
             }
 
             // 3. Milestones.
@@ -283,7 +330,7 @@ fun ActivityScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier)
                 else LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     items(stats.topArtists.size) { i ->
                         val (name, plays, _) = stats.topArtists[i]
-                        ArtistCard(name, photos[name], plays)
+                        ArtistCard(i + 1, name, photos[name], plays) { onOpenArtist(name) }
                     }
                 }
             }
@@ -293,7 +340,12 @@ fun ActivityScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier)
             if (stats.topSongs.isEmpty()) item { Hint("Loading songs…") }
             items(stats.topSongs.size) { i ->
                 val (s, plays, _) = stats.topSongs[i]
-                SongLine(i + 1, s, plays)
+                SongLine(i + 1, s, plays) {
+                    val queue = stats.topSongs.map { (m, _, _) ->
+                        Song(videoId = m.id, title = m.title, artist = m.artist, thumbnailUrl = m.thumb, artists = m.artists.map { ArtistRef(it) })
+                    }
+                    onPlaySongs(queue, i)
+                }
             }
         }
     }
@@ -316,13 +368,17 @@ private fun Tile(label: String, value: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun ArtistCard(name: String, photo: String?, plays: Int) {
-    Column(Modifier.width(104.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+private fun ArtistCard(rank: Int, name: String, photo: String?, plays: Int, onClick: () -> Unit) {
+    Column(Modifier.width(104.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(104.dp)) {
             Box(Modifier.fillMaxSize().clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
                 if (photo != null) AsyncImage(model = photo, contentDescription = name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 else Text(name.take(1).uppercase(), style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            Box(
+                Modifier.align(Alignment.TopStart).size(28.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
+                contentAlignment = Alignment.Center,
+            ) { Text("$rank", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary) }
             Text(
                 playsText(plays),
                 Modifier.align(Alignment.BottomEnd).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.primary).padding(horizontal = 7.dp, vertical = 2.dp),
@@ -335,8 +391,8 @@ private fun ArtistCard(name: String, photo: String?, plays: Int) {
 }
 
 @Composable
-private fun SongLine(rank: Int, s: Meta, plays: Int) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun SongLine(rank: Int, s: Meta, plays: Int, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("$rank", Modifier.width(28.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
         AsyncImage(model = s.thumb, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh))
         Box(Modifier.width(12.dp))
@@ -390,30 +446,16 @@ private fun Bars(values: DoubleArray, labels: List<String>, describe: (Int, Doub
     }
 }
 
-/** Horizontal genre bars; tapping a row shows hours and share. */
+/** One genre, drawn like a milestone: label, share of listening time, progress bar. */
 @Composable
-private fun GenreBars(genres: List<Pair<String, Double>>) {
-    var sel by remember { mutableIntStateOf(-1) }
-    val max = genres.maxOf { it.second }.coerceAtLeast(0.0001)
-    val sum = genres.sumOf { it.second }.coerceAtLeast(0.0001)
-    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        genres.forEachIndexed { i, (name, h) ->
-            Row(
-                Modifier.fillMaxWidth().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { sel = if (sel == i) -1 else i },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(name, Modifier.width(96.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onBackground)
-                Box(Modifier.weight(1f).height(16.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
-                    Box(
-                        Modifier.fillMaxWidth((h / max).toFloat().coerceIn(0.02f, 1f)).fillMaxHeight().clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = if (sel == -1 || sel == i) 1f else 0.35f)),
-                    )
-                }
-                Text(
-                    if (sel == i) "${hoursText(h)} · ${(100 * h / sum).toInt()}%" else hoursText(h),
-                    Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
-                )
-            }
+private fun GenreRow(name: String, hours: Double, sum: Double) {
+    val share = (hours / sum).toFloat().coerceIn(0f, 1f)
+    Column {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(name, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onBackground)
+            Text("${hoursText(hours)} · ${(share * 100).toInt()}%", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        Box(Modifier.height(6.dp))
+        LinearProgressIndicator(progress = { share }, modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)))
     }
 }

@@ -3156,7 +3156,11 @@ private fun BitChordApp(
                     }
                     val pageContent: @Composable () -> Unit = {
                         if (pageRoute == AppRoute.Activity) {
-                            com.music.bitchord.ui.screens.ActivityScreen(contentPadding = listPadding)
+                            com.music.bitchord.ui.screens.ActivityScreen(
+                                contentPadding = listPadding,
+                                onPlaySongs = { songs, index -> playFrom(songs, index, QueueSource("Top songs", PlaybackSourceType.HISTORY)) },
+                                onOpenArtist = { name -> openByName(null, name, null, BrowseType.ARTIST) },
+                            )
                         } else if (pageRoute == AppRoute.History) {
                             HistoryScreen(
                                 state = historyState,
